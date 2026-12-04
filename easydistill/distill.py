@@ -248,6 +248,18 @@ class DistillJob:
                     st.pairs_made = have
                     st.topic = topic
                     if have < int(cfg.pairs_target) and not ledger.stopped:
+                        # The teacher must be resident while it writes (§8.10).
+                        if price_model == "local":
+                            from . import models_io
+
+                            ok, detail = models_io.load_local_teacher(getattr(teacher, "model", ""))
+                            st.phase = f"Round {st.round}: teacher loaded" if ok else st.phase
+                            if not ok:
+                                self._fail(
+                                    "The local teacher could not be loaded, so no questions "
+                                    f"could be written. {detail[:200]}"
+                                )
+                                return
                         ref = list(chunks) if cfg.use_reference and chunks else None
                         job = data_gen.TopicJob()
                         job.start(
@@ -316,6 +328,14 @@ class DistillJob:
                 self._save()
 
                 # ---- 3. train --------------------------------------
+                # Training needs the whole card, so a local teacher is unloaded
+                # first and reloaded afterwards for grading (§8.10).
+                if teacher is not None and price_model == "local":
+                    from . import models_io
+
+                    st.message = f"Round {st.round}: freeing GPU memory for training"
+                    ok, _detail = models_io.free_teacher_gpu(getattr(teacher, "base_url", ""))
+                    model._clear_vram()
                 st.phase = f"Round {st.round}: training"
                 st.message = st.phase
                 adapter = self._train(cfg, chunks, resume_adapter=st.best_adapter)
@@ -326,6 +346,16 @@ class DistillJob:
                 # ---- 4. score the new adapter --------------------------
                 st.phase = f"Round {st.round}: scoring new model"
                 st.message = st.phase
+                if teacher is not None and price_model == "local":
+                    from . import models_io
+
+                    ok, detail = models_io.load_local_teacher(getattr(teacher, "model", ""))
+                    if not ok:
+                        self._fail(
+                            "Training finished, but the local teacher could not be reloaded "
+                            f"to grade the new model. {detail[:200]}"
+                        )
+                        return
                 after_report = self._score(
                     spec_label=cfg.base_model, items=items, teacher=teacher, adapter=adapter
                 )

@@ -113,8 +113,8 @@ def merge_adapter(adapter_path: str, out_dir: Path, log=None) -> Path:
         raise ValueError(f"No adapter_config.json in {adapter}")
 
     manifest_path = adapter / "easydistill_manifest.json"
-    base_repo = ""
     manifest: dict = {}
+    base_repo = ""
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         base_repo = manifest.get("base_repo", "")
@@ -203,6 +203,42 @@ def write_modelfile(gguf_path: Path, model_name: str, system: str = "") -> Path:
     lines.append("PARAMETER temperature 0.7")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+def free_teacher_gpu(base_url: str) -> tuple[bool, str]:
+    """
+    Unload a local teacher so the student can have the card (§8.10).
+
+    Only touches LM Studio on the loopback address. A cloud teacher needs nothing.
+    """
+    url = (base_url or "").lower()
+    if "127.0.0.1" not in url and "localhost" not in url:
+        return False, "This teacher is not on this PC, so there is nothing to unload."
+    lms = shutil.which("lms") or find_tool("lms.exe")
+    if not lms:
+        return False, "LM Studio's lms command was not found, so the teacher was left loaded."
+    code, output = _run([lms, "unload", "--all"], timeout=180)
+    return code == 0, output[-300:]
+
+
+def load_local_teacher(model_name: str) -> tuple[bool, str]:
+    """
+    Load a local LM Studio model for writing and grading.
+
+    Deliberately not `--gpu max`: with the whole card reserved, the model has no
+    room left for its own context and long generations stall against the limit.
+    Measured on a 16 GB card: 0.78 uses 7.9 GB and finishes a 962-token reply in
+    21.6 s. The student gets the remaining room when the teacher is unloaded.
+    """
+    lms = shutil.which("lms") or find_tool("lms.exe")
+    if not lms:
+        return False, "LM Studio's lms command was not found."
+    code, output = _run(
+        [lms, "load", model_name, "--gpu", "0.78", "--context-length", "8192", "-y"],
+        timeout=600,
+    )
+    loaded = "loaded successfully" in output.lower()
+    return (code == 0 and loaded), output[-300:]
 
 
 def import_to_lmstudio(gguf_path: Path, repo: str = "") -> tuple[bool, str]:
