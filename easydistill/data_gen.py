@@ -449,9 +449,35 @@ def topic_folder(topic: str, root: Path | None = None) -> Path:
     return folder
 
 
-def load_topic_pairs(topic: str, root: Path | None = None) -> list[QAPair]:
-    """Questions saved for this topic only. Book Q&A is a different folder."""
+def held_out_question_keys(topic: str, eval_root: Path | None = None) -> set[str]:
+    """Question keys reserved for the before/after test. Training must skip them."""
+    from .config import EVAL_DIR
+
+    path = (eval_root or EVAL_DIR) / curriculum.topic_slug(topic) / "testset.json"
+    if not path.exists():
+        return set()
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    keys: set[str] = set()
+    for row in rows:
+        if row.get("group", "topic") == "general":
+            continue
+        key = curriculum.question_key(str(row.get("question") or ""))
+        if key:
+            keys.add(key)
+    return keys
+
+
+def load_topic_pairs(
+    topic: str,
+    root: Path | None = None,
+    eval_root: Path | None = None,
+) -> list[QAPair]:
+    """Questions saved for this topic only. Held-out test questions are left out."""
     folder = topic_folder(topic, root)
+    banned = held_out_question_keys(topic, eval_root)
     seen: set[str] = set()
     out: list[QAPair] = []
     for path in sorted(folder.glob("*.json")):
@@ -466,7 +492,7 @@ def load_topic_pairs(topic: str, root: Path | None = None) -> list[QAPair]:
         subtopic = str(data.get("subtopic") or "")
         for raw in data.get("pairs") or []:
             item = curriculum.accept_pair(raw, seen)
-            if not item:
+            if not item or curriculum.question_key(item["q"]) in banned:
                 continue
             out.append(
                 QAPair(
@@ -641,6 +667,7 @@ def generate_topic_pairs(
         _write_outline(folder, topic, subtopics)
 
     seen = { _curriculum.question_key(p.question) for p in load_topic_pairs(topic, out_root) }
+    seen |= held_out_question_keys(topic)
     consecutive_failures = 0
     last_problem = ""
 

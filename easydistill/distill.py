@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -65,10 +66,53 @@ class DistillState:
     spent_usd: float = 0.0
     pairs_made: int = 0
     topic: str = ""
+    run_id: str = ""
+    completed_rounds: int = 0
+    best_adapter: str = ""
+    general_score: float = 0.0
+    complete: bool = False
     message: str = "Idle."
     history: list[dict] = field(default_factory=list)
     stopped_reason: str = ""
     before_vs_after: list[dict] = field(default_factory=list)
+
+
+def plan_run(saved: dict | None, topic: str, resume: bool) -> dict:
+    """
+    Decide what a Start button is allowed to carry forward.
+
+    A new run starts at round 1 with zero spend. Resume continues an unfinished
+    run of the same topic, and only that run's spend and round number.
+    """
+    topic = (topic or "").strip()
+    saved = saved or {}
+    same_unfinished = (
+        resume
+        and (saved.get("topic") or "") == topic
+        and not saved.get("complete", True)
+        and bool(saved.get("run_id"))
+    )
+    if same_unfinished:
+        return {
+            "run_id": str(saved.get("run_id")),
+            "completed_rounds": int(saved.get("completed_rounds") or 0),
+            "spent_usd": float(saved.get("spent_usd") or 0.0),
+            "history": list(saved.get("history") or []),
+            "best_score": float(saved.get("best_score") or 0.0),
+            "best_adapter": str(saved.get("best_adapter") or ""),
+            "kept_rounds": int(saved.get("kept_rounds") or 0),
+            "resumed": True,
+        }
+    return {
+        "run_id": uuid.uuid4().hex[:12],
+        "completed_rounds": 0,
+        "spent_usd": 0.0,
+        "history": [],
+        "best_score": 0.0,
+        "best_adapter": "",
+        "kept_rounds": 0,
+        "resumed": False,
+    }
 
 
 class DistillJob:
@@ -108,10 +152,16 @@ class DistillJob:
             json.dumps(
                 {
                     "round": self.state.round,
+                    "completed_rounds": self.state.completed_rounds,
                     "best_score": self.state.best_score,
+                    "best_adapter": self.state.best_adapter,
                     "spent_usd": self.state.spent_usd,
                     "pairs_made": self.state.pairs_made,
                     "topic": self.state.topic,
+                    "run_id": self.state.run_id,
+                    "kept_rounds": self.state.kept_rounds,
+                    "general_score": self.state.general_score,
+                    "complete": self.state.complete,
                     "history": self.state.history,
                     "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
                 },
@@ -127,25 +177,25 @@ class DistillJob:
         teacher: data_gen.Teacher | None,
         chunks: list[dict],
         teacher_price_model: str = "",
+        resume: bool = False,
     ) -> None:
         if self.state.running:
             raise RuntimeError("A distillation run is already running.")
         topic = (cfg.topic or "").strip()
+        planned = plan_run(self.resume_state(), topic, resume)
         self.state = DistillState(
             running=True,
             total_rounds=int(cfg.rounds),
             topic=topic,
-            message="Preparing...",
+            run_id=planned["run_id"],
+            completed_rounds=planned["completed_rounds"],
+            spent_usd=planned["spent_usd"],
+            history=planned["history"],
+            best_score=planned["best_score"],
+            best_adapter=planned["best_adapter"],
+            kept_rounds=planned["kept_rounds"],
+            message="Continuing the unfinished run..." if planned["resumed"] else "Preparing...",
         )
-        self.state.best_score = evaluate.best_score()
-        prev = self.resume_state()
-        # Only carry spend and history forward when they belong to this same
-        # topic. A book-only run, or a different topic, starts its own totals.
-        if prev and (prev.get("topic") or "") == topic:
-            self.state.round = int(prev.get("round", 0))
-            self.state.spent_usd = float(prev.get("spent_usd", 0.0))
-            self.state.history = prev.get("history", [])
-            self.state.kept_rounds = sum(1 for h in self.state.history if h.get("kept"))
         self._stop.clear()
         self._thread = threading.Thread(
             target=self._run,
@@ -162,11 +212,17 @@ class DistillJob:
     def _run(self, cfg, teacher, chunks, price_model) -> None:
         st = self.state
         try:
-            items = evaluate.load_test_set()
+            if (cfg.topic or "").strip() and teacher is not None:
+                items = evaluate.ensure_topic_test(cfg.topic.strip(), teacher)
+            else:
+                items = evaluate.load_test_set()
             if cfg.eval_items and len(items) > cfg.eval_items:
-                items = items[: cfg.eval_items]
+                # Keep the general-ability questions even when the topic quiz is trimmed.
+                general = [item for item in items if item.group == "general"]
+                topic_items = [item for item in items if item.group != "general"]
+                items = topic_items[: max(0, cfg.eval_items - len(general))] + general
 
-            for r in range(int(cfg.rounds)):
+            for r in range(int(st.completed_rounds), int(cfg.rounds)):
                 if self._stop.is_set():
                     st.message = "Stopped by the user."
                     break
@@ -246,13 +302,15 @@ class DistillJob:
                 # ---- 2. score the current model ------------------------
                 st.phase = f"Round {st.round}: scoring current model"
                 st.message = st.phase
-                st.last_score = self._score(spec_label=cfg.base_model, items=items)
+                before = self._score(spec_label=cfg.base_model, items=items, teacher=teacher, adapter=st.best_adapter)
+                st.last_score = before.topic_score
+                st.general_score = before.general_score
                 self._save()
 
                 # ---- 3. train --------------------------------------
                 st.phase = f"Round {st.round}: training"
                 st.message = st.phase
-                adapter = self._train(cfg, chunks)
+                adapter = self._train(cfg, chunks, resume_adapter=st.best_adapter)
                 if adapter is None:
                     self._fail("Training did not produce an adapter.")
                     return
@@ -260,7 +318,11 @@ class DistillJob:
                 # ---- 4. score the new adapter --------------------------
                 st.phase = f"Round {st.round}: scoring new model"
                 st.message = st.phase
-                after = self._score(spec_label=cfg.base_model, items=items, adapter=adapter)
+                after_report = self._score(
+                    spec_label=cfg.base_model, items=items, teacher=teacher, adapter=adapter
+                )
+                after = after_report.topic_score
+                st.general_score = after_report.general_score
 
                 kept = after > st.best_score + 0.01
                 entry = {
@@ -272,13 +334,16 @@ class DistillJob:
                     "kept": kept,
                     "spent_usd": round(st.spent_usd, 3),
                     "pairs": st.pairs_made,
+                    "general_score": round(st.general_score, 2),
                     "when": time.strftime("%H:%M:%S"),
                 }
                 st.history.append(entry)
                 evaluate.append_history(entry)
 
+                st.completed_rounds = st.round
                 if kept:
                     st.best_score = after
+                    st.best_adapter = adapter
                     st.kept_rounds += 1
                     st.message = (
                         f"Round {st.round} kept: {st.last_score:.1f} -> {after:.1f}"
@@ -295,6 +360,7 @@ class DistillJob:
                 self._save()
 
             st.phase = "Finished."
+            st.complete = True
             if not st.stopped_reason:
                 st.message = (
                     f"Done. {st.kept_rounds} kept of {st.total_rounds} rounds. "
@@ -311,17 +377,29 @@ class DistillJob:
             self._save()
 
     # -- helpers ----------------------------------------------------------
-    def _score(self, spec_label: str, items, adapter: str = "") -> float:
+    def _score(self, spec_label: str, items, teacher=None, adapter: str = "") -> evaluate.ScoreReport:
+        """
+        Answer with the student, unload it, then let the teacher grade.
+
+        The teacher process and the student cannot share the 16 GB card (§8.10).
+        Grading happens only after the student weights are gone.
+        """
         spec = model.resolve_spec(spec_label)
-        model.CHAT.load(spec, adapter)
+        use_qlora = spec.use_qlora or model.free_vram_gb() < 8.0
+        model.CHAT.load(spec, adapter, qlora=use_qlora)
+        replies: list[str] = []
         try:
-            result = evaluate.evaluate(lambda q: model.CHAT.reply(q, [], max_new_tokens=90), items)
-            return result.score
+            for item in items:
+                replies.append(model.CHAT.reply(item.question, [], max_new_tokens=180))
         finally:
             model.CHAT.unload()
             model._clear_vram()
+        if teacher is not None and any(item.method == "judge" for item in items):
+            return evaluate.score_answers(items, replies, teacher)
+        # No teacher: exact checks only. Open items fall back to exact overlap.
+        return evaluate.score_answers(items, replies, teacher=None)
 
-    def _train(self, cfg: RoundConfig, chunks: list[dict]) -> str | None:
+    def _train(self, cfg: RoundConfig, chunks: list[dict], resume_adapter: str = "") -> str | None:
         spec = model.resolve_spec(cfg.base_model)
         job = model.TrainJob()
         try:
@@ -334,6 +412,7 @@ class DistillJob:
                 raw_text_mode=False,
                 general_fraction=0.30,
                 topic=cfg.topic,
+                resume_adapter=resume_adapter,
             )
         except Exception:
             return None

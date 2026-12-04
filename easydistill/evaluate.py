@@ -66,11 +66,14 @@ def numeric_match(answer: str, expected: str) -> bool:
 
 @dataclass
 class TestItem:
-    kind: str          # "fact" | "math"
+    kind: str          # "fact" | "math" | "open" | "short" | "general"
     question: str
     answer: str        # reference answer
     book: str = ""
     id: str = ""
+    group: str = "topic"       # "topic" or "general"
+    method: str = "judge"      # "judge" or "exact"
+    reasoning: str = ""
 
 
 @dataclass
@@ -205,3 +208,296 @@ def best_score() -> float:
     hist = load_history()
     kept = [h["score"] for h in hist if h.get("kept")]
     return max(kept) if kept else 0.0
+
+
+# --- Per-topic held-out test ------------------------------------------------
+# Built once, before training, and stored apart from the training questions.
+# Training refuses any question whose text hash is in this file.
+
+GENERAL_SLICE: list[TestItem] = [
+    TestItem(
+        kind="general",
+        group="general",
+        method="exact",
+        question="What is 17 + 28? Reply with just the number.",
+        answer="45",
+        id="general-add",
+    ),
+    TestItem(
+        kind="general",
+        group="general",
+        method="exact",
+        question="What is 12 * 8? Reply with just the number.",
+        answer="96",
+        id="general-mul",
+    ),
+    TestItem(
+        kind="general",
+        group="general",
+        method="exact",
+        question="What is 90 - 27? Reply with just the number.",
+        answer="63",
+        id="general-sub",
+    ),
+    TestItem(
+        kind="general",
+        group="general",
+        method="exact",
+        question="Reply with exactly this one word and nothing else: pineapple",
+        answer="pineapple",
+        id="general-word",
+    ),
+]
+
+JUDGE_SYSTEM = "You grade one student answer. You reply with JSON only."
+
+JUDGE_PROMPT = """Grade this answer with integers from 0 to 10.
+correctness: how factually right it is against the reference.
+reasoning: whether the steps actually support the answer.
+clarity: whether a reader can follow it.
+
+Question: {q}
+Reference answer: {a}
+Student answer: {reply}
+
+Reply with JSON only, in exactly this shape:
+{{"correctness": 0, "reasoning": 0, "clarity": 0}}"""
+
+HELD_OUT_PROMPT = """Write a quiz that will be hidden from training.
+
+Topic: {topic}
+Do not ask any of these questions:
+{avoid}
+
+Write {n_open} open questions and {n_short} short questions.
+Open questions need a 1-2 sentence reference answer.
+Short questions need an answer of at most 6 words (a name, a place, or a year).
+
+Reply with JSON only:
+{{"open": [{{"q": "...", "a": "..."}}], "short": [{{"q": "...", "a": "..."}}]}}"""
+
+
+def topic_eval_dir(topic: str) -> Path:
+    from .curriculum import topic_slug
+
+    folder = EVAL_DIR / topic_slug(topic)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def topic_test_path(topic: str) -> Path:
+    return topic_eval_dir(topic) / "testset.json"
+
+
+@dataclass
+class ScoreReport:
+    topic_score: float
+    general_score: float
+    topic_n: int
+    general_n: int
+    detail: list[dict] = field(default_factory=list)
+
+
+def _clamp_score(value: object) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return max(0.0, min(10.0, number))
+
+
+def exact_points(reply: str, expected: str) -> float:
+    """10 if the short answer is present, else 0."""
+    reply = (reply or "").strip()
+    expected = (expected or "").strip()
+    if not reply or not expected:
+        return 0.0
+    if numeric_match(reply, expected) and _NUM.search(expected):
+        return 10.0
+    if expected.lower() in reply.lower():
+        return 10.0
+    folded = re.sub(r"[^a-z0-9]+", " ", reply.lower()).strip()
+    want = re.sub(r"[^a-z0-9]+", " ", expected.lower()).strip()
+    return 10.0 if want and want in folded else 0.0
+
+
+def judge_points(teacher, item: TestItem, reply: str) -> float:
+    """Mean of correctness, reasoning, and clarity, each 0-10."""
+    from .data_gen import _extract_json
+
+    prompt = (
+        JUDGE_PROMPT.replace("{q}", item.question)
+        .replace("{a}", item.answer)
+        .replace("{reply}", (reply or "")[:1200])
+    )
+    # The prompt template uses doubled braces so .replace is safe. The model
+    # still sees single braces because this string is not passed through format.
+    prompt = prompt.replace("{{", "{").replace("}}", "}")
+    last_error = "empty"
+    for _ in range(2):
+        content, finish = teacher.ask(
+            prompt, max_tokens=200, temperature=0.0, system=JUDGE_SYSTEM
+        )
+        if not content or finish == "length":
+            last_error = "truncated" if finish == "length" else "empty"
+            continue
+        data = _extract_json(content)
+        if not data:
+            last_error = "unparseable"
+            continue
+        scores = [
+            _clamp_score(data.get("correctness")),
+            _clamp_score(data.get("reasoning")),
+            _clamp_score(data.get("clarity")),
+        ]
+        return sum(scores) / 3.0
+    return 0.0
+
+
+def score_answers(items: list[TestItem], replies: list[str], teacher) -> ScoreReport:
+    """
+    Score prepared answers. The student model must already be unloaded.
+
+    Topic items and the general-ability slice are reported separately.
+    Open topic items use the teacher as judge. Short items are exact.
+    """
+    topic_points: list[float] = []
+    general_points: list[float] = []
+    detail: list[dict] = []
+    for item, reply in zip(items, replies):
+        if item.method == "exact" or item.kind in {"short", "math", "general"} and item.method != "judge":
+            points = exact_points(reply, item.answer)
+        elif item.group == "general":
+            points = exact_points(reply, item.answer)
+        else:
+            points = judge_points(teacher, item, reply) if teacher is not None else exact_points(reply, item.answer)
+        bucket = general_points if item.group == "general" else topic_points
+        bucket.append(points)
+        detail.append(
+            {
+                "id": item.id,
+                "group": item.group,
+                "kind": item.kind,
+                "points": round(points, 2),
+                "q": item.question[:160],
+                "reply": (reply or "")[:300],
+            }
+        )
+
+    def _avg(points: list[float]) -> float:
+        if not points:
+            return 0.0
+        return 10.0 * (sum(points) / len(points))
+
+    return ScoreReport(
+        topic_score=round(_avg(topic_points), 2),
+        general_score=round(_avg(general_points), 2),
+        topic_n=len(topic_points),
+        general_n=len(general_points),
+        detail=detail,
+    )
+
+
+def _item_dict(item: TestItem) -> dict:
+    return {
+        "kind": item.kind,
+        "question": item.question,
+        "answer": item.answer,
+        "book": item.book,
+        "id": item.id,
+        "group": item.group,
+        "method": item.method,
+        "reasoning": item.reasoning,
+    }
+
+
+def load_topic_test(topic: str) -> list[TestItem]:
+    path = topic_test_path(topic)
+    if not path.exists():
+        return []
+    try:
+        return [TestItem(**row) for row in json.loads(path.read_text(encoding="utf-8"))]
+    except Exception:
+        return []
+
+
+def save_topic_test(topic: str, items: list[TestItem]) -> None:
+    topic_test_path(topic).write_text(
+        json.dumps([_item_dict(item) for item in items], indent=2),
+        encoding="utf-8",
+    )
+
+
+def ensure_topic_test(
+    topic: str,
+    teacher,
+    n_open: int = 6,
+    n_short: int = 4,
+) -> list[TestItem]:
+    """
+    Create the held-out quiz once. Later calls return the same file.
+
+    Questions that already exist as training pairs are dropped, so the quiz
+    cannot leak into training.
+    """
+    from .curriculum import question_key
+    from .data_gen import load_topic_pairs
+
+    existing = load_topic_test(topic)
+    if any(item.group == "topic" for item in existing):
+        return existing
+
+    training_keys = {question_key(pair.question) for pair in load_topic_pairs(topic)}
+    avoid = "\n".join(f"- {pair.question}" for pair in load_topic_pairs(topic)[:30]) or "- (none yet)"
+    prompt = (
+        HELD_OUT_PROMPT.replace("{topic}", topic.strip())
+        .replace("{avoid}", avoid)
+        .replace("{n_open}", str(n_open))
+        .replace("{n_short}", str(n_short))
+        .replace("{{", "{")
+        .replace("}}", "}")
+    )
+    from .curriculum import TOPIC_SYSTEM
+
+    content, finish = teacher.ask(prompt, max_tokens=1800, temperature=0.4, system=TOPIC_SYSTEM)
+    from .data_gen import _extract_json
+
+    data = None if (not content or finish == "length") else _extract_json(content)
+    items: list[TestItem] = []
+    seen: set[str] = set()
+
+    def _add(raw: dict, kind: str, method: str) -> None:
+        question = str(raw.get("q") or raw.get("question") or "").strip()
+        answer = str(raw.get("a") or raw.get("answer") or "").strip()
+        key = question_key(question)
+        if len(question) < 12 or len(answer) < 1 or not key or key in seen or key in training_keys:
+            return
+        if not question.endswith("?"):
+            return
+        seen.add(key)
+        items.append(
+            TestItem(
+                kind=kind,
+                group="topic",
+                method=method,
+                question=question,
+                answer=answer,
+                reasoning=str(raw.get("reasoning") or ""),
+                id=f"{kind}-{len(items)}",
+            )
+        )
+
+    if isinstance(data, dict):
+        for raw in data.get("open") or []:
+            if isinstance(raw, dict):
+                _add(raw, "open", "judge")
+        for raw in data.get("short") or []:
+            if isinstance(raw, dict):
+                _add(raw, "short", "exact")
+    if not items:
+        raise RuntimeError(
+            f"The teacher did not return a usable held-out quiz for {topic}."
+        )
+    items.extend(GENERAL_SLICE)
+    save_topic_test(topic, items)
+    return items

@@ -386,6 +386,26 @@ def _to_hf_dataset(rows: list[dict]):
 _vram_cap_gb: float = 0.0
 
 
+def free_vram_gb() -> float:
+    """GPU memory no program is using right now."""
+    import torch
+
+    if not torch.cuda.is_available():
+        return 0.0
+    try:
+        import pynvml
+
+        pynvml.nvmlInit()
+        info = pynvml.nvmlDeviceGetMemoryInfo(pynvml.nvmlDeviceGetHandleByIndex(0))
+        return info.free / (1024**3)
+    except Exception:
+        try:
+            free, _total = torch.cuda.mem_get_info()
+            return free / (1024**3)
+        except Exception:
+            return 0.0
+
+
 def cap_vram_fraction(fraction: float = 0.94) -> str:
     """
     Stop CUDA from spilling into system RAM.
@@ -826,8 +846,20 @@ class TrainJob:
         # Probing the bare model measures a much heavier job than real
         # training: without LoRA, PyTorch builds gradients for all 1.5B
         # parameters. Wrapping first means the measurement matches the work.
-        self._log("Attaching LoRA adapters...")
-        model = _attach_lora(model, spec)
+        resume_path = Path(resume_adapter) if resume_adapter else None
+        if resume_path is not None and resume_path.is_dir():
+            from peft import PeftModel, prepare_model_for_kbit_training
+
+            self._log("Continuing from the best saved adapter...")
+            quantized = bool(getattr(model, "is_quantized", False))
+            if quantized:
+                model = prepare_model_for_kbit_training(
+                    model, use_gradient_checkpointing=True
+                )
+            model = PeftModel.from_pretrained(model, str(resume_path), is_trainable=True)
+        else:
+            self._log("Attaching LoRA adapters...")
+            model = _attach_lora(model, spec)
 
         probe_len = realistic_seq_len(rows, tokenizer)
         if batch is None or grad_ckpt is None:
@@ -1109,14 +1141,15 @@ class ChatModel:
         name = Path(self.adapter_path).name if self.adapter_path else "base model"
         return f"{self.spec.label} + {name}" if self.adapter_path else self.spec.label
 
-    def load(self, spec: ModelSpec, adapter_path: str = "") -> str:
+    def load(self, spec: ModelSpec, adapter_path: str = "", qlora: bool | None = None) -> str:
         import torch
         from peft import PeftModel
 
         require_cuda()
         with self._lock:
             self.unload()
-            qlora = spec.use_qlora
+            if qlora is None:
+                qlora = spec.use_qlora
             if adapter_path:
                 manifest = Path(adapter_path) / "easydistill_manifest.json"
                 if manifest.exists():

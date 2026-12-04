@@ -1,0 +1,148 @@
+"""
+Check the held-out score, without a GPU and without the live teacher.
+
+Run:  .venv\\Scripts\\python.exe tools\\eval_logic_test.py
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from easydistill import data_gen, distill, evaluate  # noqa: E402
+from easydistill.curriculum import question_key  # noqa: E402
+
+PASS, FAIL = "[ok]", "[FAIL]"
+failures = 0
+
+
+def check(label: str, condition: bool, detail: str = "") -> None:
+    global failures
+    if condition:
+        print(f"{PASS} {label}" + (f"  ({detail})" if detail else ""))
+    else:
+        failures += 1
+        print(f"{FAIL} {label}" + (f"  ({detail})" if detail else ""))
+
+
+class FixedJudge:
+    def ask(self, prompt, max_tokens=200, temperature=0.0, system=None):
+        return '{"correctness": 8, "reasoning": 6, "clarity": 8}', "stop"
+
+
+def main() -> int:
+    print("=== Run identity ===")
+    saved = {
+        "topic": "algebra",
+        "run_id": "abc",
+        "complete": False,
+        "completed_rounds": 2,
+        "spent_usd": 1.25,
+        "history": [{"round": 1}, {"round": 2}],
+        "best_score": 40,
+        "best_adapter": "C:/adapters/best",
+        "kept_rounds": 1,
+    }
+    fresh = distill.plan_run(saved, "algebra", resume=False)
+    check("new run does not keep old spend", fresh["spent_usd"] == 0.0, str(fresh["spent_usd"]))
+    check("new run starts at round 0 completed", fresh["completed_rounds"] == 0)
+    check("new run has its own id", fresh["run_id"] != "abc")
+    again = distill.plan_run(saved, "medieval history", resume=True)
+    check("other topic does not resume", again["resumed"] is False)
+    resumed = distill.plan_run(saved, "algebra", resume=True)
+    check("unfinished run resumes", resumed["resumed"] is True)
+    check("resume keeps round count", resumed["completed_rounds"] == 2, str(resumed["completed_rounds"]))
+    check("resume keeps spend", resumed["spent_usd"] == 1.25)
+    check("resume keeps best adapter", resumed["best_adapter"].endswith("best"))
+    finished = dict(saved)
+    finished["complete"] = True
+    check("finished run is not resumed", distill.plan_run(finished, "algebra", resume=True)["resumed"] is False)
+
+    print("\n=== Exact and judge scores ===")
+    check("number match", evaluate.exact_points("The answer is 45.", "45") == 10)
+    check("number miss", evaluate.exact_points("about fifty", "45") == 0)
+    check("word match", evaluate.exact_points("pineapple", "pineapple") == 10)
+    items = [
+        evaluate.TestItem(
+            kind="open", group="topic", method="judge",
+            question="Why did towns grow after the plague?",
+            answer="Labour was scarce and people moved to market towns.",
+            id="open-1",
+        ),
+        evaluate.TestItem(
+            kind="short", group="topic", method="exact",
+            question="In what year was the Battle of Hastings?",
+            answer="1066",
+            id="short-1",
+        ),
+        evaluate.TestItem(
+            kind="general", group="general", method="exact",
+            question="What is 17 + 28?",
+            answer="45",
+            id="general-add",
+        ),
+    ]
+    replies = ["People left manors for towns because workers were scarce.", "It was 1066.", "45"]
+    first = evaluate.score_answers(items, replies, FixedJudge())
+    second = evaluate.score_answers(items, replies, FixedJudge())
+    check("judge is stable", abs(first.topic_score - second.topic_score) <= 3, f"{first.topic_score} vs {second.topic_score}")
+    check("general score is separate", first.general_score == 100.0, str(first.general_score))
+    check("topic score ignores the arithmetic", first.topic_n == 2, str(first.topic_n))
+
+    print("\n=== Held-out questions stay out of training ===")
+    question = "Why did towns grow after the plague?"
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        topics = root / "topics"
+        ev = root / "eval"
+        data_gen._save_topic_batch(
+            data_gen.topic_folder("algebra", topics),
+            "algebra",
+            "Towns",
+            [
+                {
+                    "q": question,
+                    "reasoning": "1. The plague killed many workers. 2. Survivors could leave the manor. 3. Towns hired them.",
+                    "a": "People moved to towns because labour was scarce.",
+                },
+                {
+                    "q": "What was a guild?",
+                    "reasoning": "1. Craftsmen in a town formed a guild. 2. It set prices and trained apprentices. 3. Membership controlled who could sell.",
+                    "a": "A guild was a town association of craftsmen.",
+                },
+            ],
+        )
+        held = [
+            {
+                "kind": "open",
+                "group": "topic",
+                "method": "judge",
+                "question": question,
+                "answer": "Labour was scarce.",
+                "id": "open-1",
+                "book": "",
+                "reasoning": "",
+            }
+        ]
+        folder = ev / "algebra"
+        folder.mkdir(parents=True)
+        (folder / "testset.json").write_text(json.dumps(held), encoding="utf-8")
+        loaded = data_gen.load_topic_pairs("algebra", topics, eval_root=ev)
+        keys = {question_key(p.question) for p in loaded}
+        check("training load skips the test question", question_key(question) not in keys, str(keys))
+        check("other questions remain", any("guild" in p.question.lower() for p in loaded))
+
+    print()
+    if failures:
+        print(f"{failures} check(s) failed.")
+    else:
+        print("All checks passed.")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
