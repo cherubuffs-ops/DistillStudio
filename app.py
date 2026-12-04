@@ -329,7 +329,10 @@ def build() -> gr.Blocks:
         )
 
     with gr.Blocks(title="EasyDistill", theme=gr.themes.Soft(primary_hue="blue")) as demo:
-        gr.Markdown("# EasyDistill\n*Fine-tune a small model on your own books, on your own GPU.*")
+        gr.Markdown(
+            "# EasyDistill\n"
+            "*Overnight topic distillation. Pick a topic, wake up to a before/after score.*"
+        )
         gr.HTML(banner)
 
         with gr.Tabs():
@@ -480,15 +483,20 @@ def build() -> gr.Blocks:
             with gr.Tab("Distill"):
                 gr.Markdown(
                     "### Distill: make a topic genuinely better, round by round\n"
-                    "A strong **teacher** model writes questions with step-by-step answers. "
-                    "EasyDistill trains on them, then a **fixed test set** decides whether the "
-                    "result is actually better. Worse checkpoints are thrown away automatically."
+                    "Type a topic. A strong **teacher** writes questions with step-by-step "
+                    "reasoning. Books are optional. EasyDistill trains on the questions, then a "
+                    "**fixed test set** decides whether the result is actually better. "
+                    "Worse checkpoints are thrown away automatically."
                 )
                 with gr.Row():
                     with gr.Column(scale=2):
                         dist_topic = gr.Textbox(
                             label="Topic",
                             placeholder="e.g. medieval history, Python coding, algebra",
+                        )
+                        dist_reference = gr.Checkbox(
+                            label="Also use books in my library as reference (optional)",
+                            value=False,
                         )
                         dist_base = gr.Dropdown(
                             label="Student model",
@@ -662,11 +670,22 @@ def build() -> gr.Blocks:
         def _dist_estimate(pairs, name):
             return round(DJOB.estimated_cost(int(pairs), name or ""), 3)
 
-        def _dist_start(topic, base, rounds, pairs, lr, epochs, url, name, key, cap):
+        def _dist_start(topic, use_reference, base, rounds, pairs, lr, epochs, url, name, key, cap):
             if DJOB.running:
                 return "A distillation run is already going.", gr.update(), gr.update()
+            topic = (topic or "").strip()
+            if not topic:
+                return "Type a topic first. Books are optional and are not required.", gr.update(), gr.update()
             try:
                 teacher = _teacher(url, name, key)
+                chunks = L.library_chunks() if use_reference else []
+                if use_reference and not chunks:
+                    return (
+                        "You turned on library reference, but the library is empty. "
+                        "Uncheck it to distill from the topic alone, or add a document first.",
+                        gr.update(),
+                        gr.update(),
+                    )
                 cfg = _distill.RoundConfig(
                     topic=topic,
                     rounds=int(rounds),
@@ -675,10 +694,8 @@ def build() -> gr.Blocks:
                     learning_rate=float(lr),
                     epochs=float(epochs),
                     spend_cap_usd=float(cap or 0),
+                    use_reference=bool(use_reference),
                 )
-                chunks = L.library_chunks()
-                if not chunks:
-                    return "**Library is empty.** Distillation needs books to draw on.", gr.update(), gr.update()
                 # Save the teacher settings so a restart reconnects.
                 settings_update = {
                     "coach_base_url": url,
@@ -689,8 +706,9 @@ def build() -> gr.Blocks:
                 DJOB.start(cfg, teacher, chunks, teacher.model)
             except Exception as exc:  # noqa: BLE001
                 return f"**Could not start:** {exc}", gr.update(), gr.update()
+            ref_note = " Library books will be used as optional notes." if use_reference else " No books required."
             return (
-                f"Started {rounds} round(s) on **{base}** for topic *{topic or 'your library'}*.",
+                f"Started {rounds} round(s) on **{base}** for topic *{topic}*.{ref_note}",
                 gr.update(interactive=False),
                 gr.update(interactive=True),
             )
@@ -729,7 +747,7 @@ def build() -> gr.Blocks:
         teacher_model.change(_dist_estimate, [dist_pairs, teacher_model], [cost_est])
         dist_start.click(
             _dist_start,
-            [dist_topic, dist_base, dist_rounds, dist_pairs, dist_lr, dist_epochs,
+            [dist_topic, dist_reference, dist_base, dist_rounds, dist_pairs, dist_lr, dist_epochs,
              teacher_url, teacher_model, teacher_key, spend_cap],
             [dist_msg, dist_start, dist_stop],
         )

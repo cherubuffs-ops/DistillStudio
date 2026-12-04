@@ -4,21 +4,25 @@
 > EasyDistill build. Update it at the end of every work session. If a future session is
 > unsure what is done, what is broken, or what to do next, the answer is in here.
 >
-> Last updated: 2026-12-03 15:20 (America/New_York)
+> Last updated: 2026-12-04 12:40 (America/New_York)
 
 ---
 
 ## 1. What this project is
 
-A Windows 11 desktop app for fine-tuning a small language model on a personal book
-library, entirely on local hardware. Runs as a Gradio web UI in a browser window.
+A Windows 11 desktop app whose north star is overnight topic distillation for a
+non-coder: pick a topic and a small student model, pick a teacher, set a dollar cap,
+click Start, and in the morning see a before/after score. The book library is now an
+optional reference source, not the front door. The screen is still the Gradio app
+until the new UI (milestone 7) replaces it.
 
 Owner: Marcus (product manager, not a coder — explain in plain English, do the work
 for him, do not hand him commands to run unless he asks for them).
 
 | Requirement | Status |
 |---|---|
-| Drag & drop PDF / TXT / EPUB into a Library panel | **WORKS** |
+| Topic-only Q&A with reasoning, no books required | **WORKS** (203 pairs, 0 bad replies; see §12) |
+| Drag & drop PDF / TXT / EPUB into a Library panel | **WORKS** (optional reference; not required to distill) |
 | Download public-domain books by title (Project Gutenberg) | **WORKS** (via mirror, see §7) |
 | Model picker: Qwen2.5-1.5B (default), Qwen2.5-3B, Custom HF, Tiny ~50M | **WORKS** (3B + Custom untested, see §6) |
 | QLoRA 4-bit for ≥3B | **CODED, UNTESTED** |
@@ -91,21 +95,27 @@ Start-Process -FilePath ".\.venv\Scripts\python.exe" -ArgumentList "app.py" `
 ```
 EasyDistill/
   EasyDistill.bat            launcher
-  app.py                   all Gradio UI + wiring (Library, Train, Chat, Coach)
+  app.py                   Gradio UI (Library, Train, Chat, Distill, Coach)
   requirements.txt         non-torch deps
   HANDOFF.md               this file
   easydistill/
     __init__.py
     config.py              paths, model catalogue, settings load/save, defaults
-    library.py             import, extract, clean, chunk, Gutenberg download, search
-    model.py               loading, LoRA/QLoRA, batch estimate, training, chat
+    library.py             optional reference books (import, Gutenberg, chunking)
+    curriculum.py          topic -> subtopic outline -> question prompts
+    data_gen.py            book Q&A cache, topic Q&A + reasoning, Dolly mix, teacher client
+    distill.py             round loop (generate -> train -> score -> keep or discard)
+    evaluate.py            held-out-style test set (still weak; milestone 2 rewrites it)
+    model.py               loading, LoRA/QLoRA, VRAM safety, training, chat
     gpu.py                 NVML telemetry (GpuMonitor) + RateMeter
-  data/
-    library/               one .txt + index.json per book
+  data/                    gitignored
+    library/               books
+    topics/<slug>/         topic questions + outline.json
+    qa/                    book-chunk Q&A cache
     adapters/<name>/       saved LoRA adapters + easydistill_manifest.json
     runs/                  trainer output dirs
     tiny/                  from-scratch model artifacts
-  tools/                   diagnostics (see §3)
+  tools/                   diagnostics, including topic_logic_test.py and topic_gen_check.py
 ```
 
 ---
@@ -130,8 +140,8 @@ EasyDistill/
 ## 6. Known gaps / not yet verified
 
 1. **Coach tab is a UI shell.** Settings save, "Test connection" works, but the DPO
-   loop (questions → two answers → judge → preference pairs → DPO train → score chart)
-   is **not implemented**. This is the biggest remaining feature.
+   loop is **not implemented**. It stays until milestone 4 folds it into Distill.
+   Topic question generation itself now works without books (milestone 1).
 2. **Qwen2.5-3B + QLoRA path is coded but never run.** 4-bit NF4 config is in
    `_quant_config()`. Needs a real test; expect batch 1–2.
 3. **Custom Hugging Face model** path is coded but only smoke-tested indirectly.
@@ -241,24 +251,24 @@ must be phased: generate with the teacher -> free VRAM -> train the student.
 
 ## 10. Next steps, in order
 
-1. **Verify the current app in the browser** (restart it first — `trust_remote_code`
-   change and batch sizing are newer than the running process).
-   - Train tab → Train → confirm: progress moves, loss drops, sample box fills,
-     GPU load >60%, tokens/sec non-zero, VRAM stays under ~15 GB, **RAM stays flat**.
-   - Chat tab → Load model → pick the newest adapter → send a message.
-2. **Test 3B QLoRA** (`Qwen2.5-3B-Instruct`). Expect batch 1–2, expect it to work,
-   watch RAM to confirm no spill. If it OOMs, the ladder should fall back and say so.
-3. **Build the Coach tab for real** (the main remaining feature):
-   - OpenAI-compatible client already imported in `app.py` (`_test_coach`).
-   - Loop: coach writes N questions from a book chunk → model answers twice with
-     different temperature → coach scores both → build `{prompt, chosen, rejected}`
-     rows → `trl.DPOConfig` + `DPOTrainer` (both verified present, fields
-     `beta`, `loss_type`, `max_length`, `precompute_ref_log_probs` exist).
-   - Persist scores per round so the "coach scores going up" chart has history.
-4. Add a desktop shortcut and tidy the launcher.
-5. Delete the throwaway adapters in `data/adapters` created during debugging
-   (`tiny-from-scratch---50m_*`, the `qwen2-5-1-5b-instruct_*` from 15:01–15:15)
-   once a real one is confirmed good.
+Work is on branch `distill-v2`. `main` stays at the book-era app (`b21da03`).
+
+1. **Milestone 2 — trustworthy before/after score.** Build one held-out test set per
+   topic before training, keep it out of the training data by question hash, score
+   short answers by exact match and open answers with the teacher as judge, and make
+   later rounds continue from the best kept adapter. Resume must not reuse another
+   run's round numbers or spend.
+2. **Milestone 3 — real dollar cap** from the API's token counts, checked before
+   every teacher call.
+3. **Milestone 4 — optional best-of-N then DPO.** `trl.DPOConfig` / `DPOTrainer` are
+   present; fields `beta`, `loss_type`, `max_length`, `precompute_ref_log_probs` exist.
+   Teacher and student must not be on the GPU at the same time (§8.10).
+4. **Milestone 5 — try Unsloth without breaking torch cu128, and actually run 3B QLoRA.**
+5. Later milestones: GGUF export, the new web UI, `setup.bat`, one real overnight run.
+   Do not delete Gradio, the library, or adapters until Marcus says so.
+
+Throwaway adapters in `data/adapters` are still on disk. Do not delete them unless
+Marcus asks.
 
 ---
 
@@ -289,6 +299,9 @@ must be phased: generate with the teacher -> free VRAM -> train the student.
 | 15:18 | Removed `trust_remote_code` (security) and verified loading still works |
 | 15:20 | User uploaded ~23 of his own PDFs (basketball coaching, LUNACY, textbooks). Library now 24 books / 2,939 chunks |
 | 15:21 | **CONFIRMED TRAINING LIVE IN UI**: GPU 93%, 9.7 GB VRAM, 55°C, RAM 22/47 GB (no spill) |
+| 2026-12-04 12:10 | Repo connected to GitHub `cherubuffs-ops/EasyDistill`, `main` at `b21da03`. Books, weights, logs, and settings stayed local. |
+| 2026-12-04 12:25 | **M0.** Working tree clean. No stray `_c.js` in the project. Branch `distill-v2` pushed from `b21da03`. `gpu_check.py`: torch 2.9.1+cu128, RTX 5070 Ti, sm_120, bf16, matmul **94.7 TFLOP/s**, PASS. `smoke_test.py`: all checks passed (it re-saved Alice and added then removed two sample files; the 42-book library was not deleted). |
+| 2026-12-04 12:39 | **M1.** Topic distillation no longer needs books. `topic_logic_test.py` passed (dedupe, truncated replies dropped, pairs-per-chunk default is 4). Live LM Studio teacher `qwen/qwen3.5-9b` at `127.0.0.1:1234`, **0 reference chunks**: **203** questions on medieval history, **23** subtopics, **34** replies, **0** unreadable (**0.0%**), **269.8 s**. Saved under `data/topics/` (gitignored). |
 
 ### Known rough edges reported by the user at 15:20
 - ~~"Didn't let me upload ALL my PDFs"~~ **DIAGNOSED**: audited every PDF

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from . import curriculum
 from .config import DATA_DIR
 
 QA_DIR = DATA_DIR / "qa"
@@ -59,6 +60,8 @@ class QAPair:
     answer: str
     book: str
     chunk_id: str
+    reasoning: str = ""
+    topic: str = ""
 
 
 @dataclass
@@ -88,13 +91,28 @@ def _extract_json(raw: str) -> dict | None:
     fence = _JSON_FENCE.search(text)
     if fence:
         text = fence.group(1).strip()
+    return _loads_object(text)
+
+
+def _loads_object(text: str) -> dict | None:
     start, end = text.find("{"), text.rfind("}")
     if start == -1 or end == -1:
         return None
+    blob = text[start : end + 1]
     try:
-        return json.loads(text[start : end + 1])
+        data = json.loads(blob)
     except json.JSONDecodeError:
-        return None
+        cleaned = (
+            blob.replace("\u201c", '"')
+            .replace("\u201d", '"')
+            .replace("\u2018", "'")
+            .replace("\u2019", "'")
+        )
+        try:
+            data = json.loads(cleaned)
+        except json.JSONDecodeError:
+            return None
+    return data if isinstance(data, dict) else None
 
 
 def _cache_path(book: str, chunk_id: str) -> Path:
@@ -143,7 +161,13 @@ class Teacher:
     def list_models(self) -> list[str]:
         return [m.id for m in self._client.models.list().data]
 
-    def ask(self, prompt: str, max_tokens: int = 1600) -> tuple[str, str]:
+    def ask(
+        self,
+        prompt: str,
+        max_tokens: int = 1600,
+        temperature: float = 0.8,
+        system: str | None = None,
+    ) -> tuple[str, str]:
         """
         Send one prompt. Returns (content, finish_reason).
 
@@ -154,10 +178,10 @@ class Teacher:
         resp = self._client.chat.completions.create(
             model=self.model,
             messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": system or SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
-            temperature=0.8,
+            temperature=temperature,
             top_p=0.95,
             max_tokens=max_tokens,
             extra_body={"reasoning_effort": "none"},
@@ -292,6 +316,8 @@ def load_all_pairs() -> list[QAPair]:
                         answer=pair["a"],
                         book=data.get("book", ""),
                         chunk_id=str(data.get("chunk_id", "")),
+                        reasoning=str(pair.get("reasoning") or ""),
+                        topic=str(data.get("topic") or ""),
                     )
                 )
     return out
@@ -327,6 +353,13 @@ def general_instruction_rows(limit: int = 4000, seed: int = 13) -> list[dict]:
         return []
 
 
+def assistant_text(pair: QAPair) -> str:
+    """Answer text used for training. Topic pairs include the reasoning steps."""
+    if pair.reasoning.strip():
+        return f"{pair.reasoning.strip()}\n\nFinal answer: {pair.answer.strip()}"
+    return pair.answer
+
+
 def build_training_rows(
     qa_pairs: list[QAPair],
     general_rows: list[dict],
@@ -344,7 +377,7 @@ def build_training_rows(
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": p.question},
-                {"role": "assistant", "content": p.answer},
+                {"role": "assistant", "content": assistant_text(p)},
             ]
         }
         for p in qa_pairs
@@ -373,3 +406,415 @@ def build_training_rows(
     combined = lib_rows + gen_rows
     random.Random(7).shuffle(combined)
     return combined
+
+
+# --- Topic distillation (no books required) ---------------------------------
+TOPIC_DIR = DATA_DIR / "topics"
+TOPIC_DIR.mkdir(parents=True, exist_ok=True)
+
+
+@dataclass
+class TopicGenResult:
+    topic: str
+    total_pairs: int
+    new_pairs: int
+    attempts: int
+    failures: int
+    subtopics: list[str]
+    message: str
+    stopped: bool = False
+    elapsed: float = 0.0
+
+    @property
+    def failure_rate(self) -> float:
+        if self.attempts <= 0:
+            return 0.0
+        return self.failures / self.attempts
+
+
+@dataclass
+class TopicState:
+    running: bool = False
+    failed: bool = False
+    message: str = "Idle."
+    new_pairs: int = 0
+    pairs: int = 0
+    attempts: int = 0
+    failures: int = 0
+
+
+def topic_folder(topic: str, root: Path | None = None) -> Path:
+    folder = (root or TOPIC_DIR) / curriculum.topic_slug(topic)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def load_topic_pairs(topic: str, root: Path | None = None) -> list[QAPair]:
+    """Questions saved for this topic only. Book Q&A is a different folder."""
+    folder = topic_folder(topic, root)
+    seen: set[str] = set()
+    out: list[QAPair] = []
+    for path in sorted(folder.glob("*.json")):
+        if path.name == "outline.json":
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if data.get("topic") and curriculum.question_key(str(data["topic"])) != curriculum.question_key(topic):
+            continue
+        subtopic = str(data.get("subtopic") or "")
+        for raw in data.get("pairs") or []:
+            item = curriculum.accept_pair(raw, seen)
+            if not item:
+                continue
+            out.append(
+                QAPair(
+                    question=item["q"],
+                    answer=item["a"],
+                    book="",
+                    chunk_id=subtopic,
+                    reasoning=item["reasoning"],
+                    topic=topic.strip(),
+                )
+            )
+    return out
+
+
+def _save_topic_batch(folder: Path, topic: str, subtopic: str, pairs: list[dict]) -> None:
+    if not pairs:
+        return
+    key = hashlib.sha1(
+        f"{topic}::{subtopic}::{time.time()}::{pairs[0]['q']}".encode("utf-8")
+    ).hexdigest()[:16]
+    payload = {"topic": topic, "subtopic": subtopic, "pairs": pairs}
+    (folder / f"{key}.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def _read_outline(folder: Path) -> list[dict]:
+    path = folder / "outline.json"
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    return curriculum.parse_outline(data if isinstance(data, dict) else None)
+
+
+def _write_outline(folder: Path, topic: str, subtopics: list[dict]) -> None:
+    (folder / "outline.json").write_text(
+        json.dumps({"topic": topic, "subtopics": subtopics}, indent=2),
+        encoding="utf-8",
+    )
+
+
+def _progress(callback: Callable[[str], None] | None, message: str) -> None:
+    if callback:
+        callback(message)
+
+
+def _ask_outline(teacher: Teacher, topic: str, count: int, reference: str) -> tuple[list[dict] | None, str]:
+    """One outline call. None means the reply was empty, truncated, or unreadable."""
+    from . import curriculum as _curriculum
+
+    content, finish = teacher.ask(
+        _curriculum.outline_prompt(topic, count, reference),
+        max_tokens=1400,
+        temperature=0.3,
+        system=_curriculum.TOPIC_SYSTEM,
+    )
+    if not content or finish == "length":
+        return None, "truncated" if finish == "length" else "empty"
+    data = _extract_json(content)
+    subtopics = _curriculum.parse_outline(data)
+    if not subtopics:
+        return None, "unparseable"
+    return subtopics, "ok"
+
+
+def _ask_pairs(
+    teacher: Teacher,
+    topic: str,
+    subtopic: dict,
+    count: int,
+    reference: str,
+    avoid: list[str],
+    seen: set[str],
+    max_tokens: int,
+) -> tuple[list[dict] | None, str]:
+    """One question call. None means the reply was rejected as a whole."""
+    from . import curriculum as _curriculum
+
+    content, finish = teacher.ask(
+        _curriculum.pair_prompt(
+            topic, subtopic["title"], subtopic["focus"], count, reference, avoid
+        ),
+        max_tokens=max_tokens,
+        temperature=0.5,
+        system=_curriculum.TOPIC_SYSTEM,
+    )
+    if not content or finish == "length":
+        return None, "truncated" if finish == "length" else "empty"
+    data = _extract_json(content)
+    if data is None:
+        return None, "unparseable"
+    return _curriculum.pairs_from_payload(data, seen), "ok"
+
+
+def generate_topic_pairs(
+    teacher: Teacher,
+    topic: str,
+    target_pairs: int = 200,
+    reference_chunks: list[dict] | None = None,
+    out_root: Path | None = None,
+    stop_event: threading.Event | None = None,
+    on_progress: Callable[[str], None] | None = None,
+    pairs_per_call: int = 6,
+    subtopic_count: int | None = None,
+) -> TopicGenResult:
+    """
+    Write question + reasoning + answer items for a topic.
+
+    reference_chunks is optional. Pass an empty list (the default) to distill
+    from the topic alone. This function does not read the book library.
+    """
+    from . import curriculum as _curriculum
+
+    topic = (topic or "").strip()
+    if not topic:
+        raise ValueError("A topic is required. Books are optional and are not required.")
+
+    started = time.perf_counter()
+    folder = topic_folder(topic, out_root)
+    reference = _curriculum.reference_block(reference_chunks)
+    target = max(1, int(target_pairs))
+    per_call = max(1, int(pairs_per_call))
+
+    def stopped_result(message: str, attempts: int, failures: int, subtopics: list[dict], before: int) -> TopicGenResult:
+        total = len(load_topic_pairs(topic, out_root))
+        return TopicGenResult(
+            topic=topic,
+            total_pairs=total,
+            new_pairs=max(0, total - before),
+            attempts=attempts,
+            failures=failures,
+            subtopics=[s["title"] for s in subtopics],
+            message=message,
+            stopped=True,
+            elapsed=time.perf_counter() - started,
+        )
+
+    before = len(load_topic_pairs(topic, out_root))
+    subtopics = _read_outline(folder)
+    attempts = 0
+    failures = 0
+    if subtopic_count:
+        want = max(1, int(subtopic_count))
+        minimum = 1
+    else:
+        want = min(24, max(12, (target + per_call - 1) // max(per_call, 1)))
+        minimum = min(8, want)
+
+    if len(subtopics) < minimum:
+        outline_error = "the teacher did not return a curriculum"
+        best: list[dict] = list(subtopics)
+        for _ in range(3):
+            if stop_event is not None and stop_event.is_set():
+                return stopped_result("Stopped before planning the topic.", attempts, failures, [], before)
+            _progress(on_progress, f"Planning subtopics for {topic}...")
+            try:
+                found, reason = _ask_outline(teacher, topic, want, reference)
+            except Exception as exc:  # noqa: BLE001
+                found, reason = None, str(exc)[:160]
+            if found and len(found) > len(best):
+                best = found
+            if found and len(found) >= minimum:
+                best = found
+                break
+            outline_error = reason if not found else "the curriculum was too short"
+        if not best:
+            raise RuntimeError(
+                f"Could not plan subtopics for {topic} after 3 tries. Last problem: {outline_error}."
+            )
+        subtopics = best
+        _write_outline(folder, topic, subtopics)
+
+    seen = { _curriculum.question_key(p.question) for p in load_topic_pairs(topic, out_root) }
+    consecutive_failures = 0
+    last_problem = ""
+
+    for _pass in range(6):
+        if len(load_topic_pairs(topic, out_root)) >= target:
+            break
+        for subtopic in subtopics:
+            if stop_event is not None and stop_event.is_set():
+                return stopped_result(
+                    f"Stopped. {len(load_topic_pairs(topic, out_root))} questions saved for {topic}.",
+                    attempts, failures, subtopics, before,
+                )
+            if len(load_topic_pairs(topic, out_root)) >= target:
+                break
+
+            loaded = load_topic_pairs(topic, out_root)
+            avoid = [p.question for p in loaded[-12:]]
+            have = len(loaded)
+            _progress(
+                on_progress,
+                f"{have}/{target} questions · writing “{subtopic['title']}”",
+            )
+            batch, call_attempts, call_failures, problem = _call_pairs_with_retry(
+                teacher, topic, subtopic, per_call, reference, avoid, seen
+            )
+            attempts += call_attempts
+            failures += call_failures
+            if batch is None:
+                consecutive_failures += 1
+                last_problem = problem or "unreadable reply"
+                if consecutive_failures >= 3:
+                    total = len(load_topic_pairs(topic, out_root))
+                    return TopicGenResult(
+                        topic=topic,
+                        total_pairs=total,
+                        new_pairs=max(0, total - before),
+                        attempts=attempts,
+                        failures=failures,
+                        subtopics=[s["title"] for s in subtopics],
+                        message=(
+                            f"Stopped after 3 unreadable replies in a row while writing "
+                            f"“{subtopic['title']}”. {total} questions were saved. "
+                            f"Last problem: {last_problem}."
+                        ),
+                        stopped=True,
+                        elapsed=time.perf_counter() - started,
+                    )
+                continue
+
+            consecutive_failures = 0
+            _save_topic_batch(folder, topic, subtopic["title"], batch)
+
+    total = len(load_topic_pairs(topic, out_root))
+    new_pairs = max(0, total - before)
+    rate = (failures / attempts) if attempts else 0.0
+    message = (
+        f"Done. {total} questions on {topic} "
+        f"({new_pairs} new). {failures} of {attempts} replies could not be read "
+        f"({rate:.1%})."
+    )
+    return TopicGenResult(
+        topic=topic,
+        total_pairs=total,
+        new_pairs=new_pairs,
+        attempts=attempts,
+        failures=failures,
+        subtopics=[s["title"] for s in subtopics],
+        message=message,
+        stopped=False,
+        elapsed=time.perf_counter() - started,
+    )
+
+
+def _call_pairs_with_retry(
+    teacher: Teacher,
+    topic: str,
+    subtopic: dict,
+    count: int,
+    reference: str,
+    avoid: list[str],
+    seen: set[str],
+) -> tuple[list[dict] | None, int, int, str]:
+    """
+    Ask once. On an empty, truncated, or unreadable reply, ask once more for
+    fewer questions.
+
+    Returns (pairs or None, attempts, failures, problem).
+    A reply that parses but contains only duplicates is an empty list, with
+    one attempt and zero failures. That is not a parse failure.
+    """
+    try:
+        batch, reason = _ask_pairs(
+            teacher, topic, subtopic, count, reference, avoid, seen, max_tokens=3200
+        )
+    except Exception as exc:  # noqa: BLE001
+        batch, reason = None, str(exc)[:160]
+    if batch is not None:
+        return batch, 1, 0, ""
+
+    try:
+        retry, retry_reason = _ask_pairs(
+            teacher,
+            topic,
+            subtopic,
+            max(2, count // 2),
+            reference,
+            avoid,
+            seen,
+            max_tokens=3600,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return None, 2, 2, str(exc)[:160]
+    if retry is None:
+        return None, 2, 2, retry_reason or reason
+    return retry, 2, 1, ""
+
+
+class TopicJob:
+    """Background wrapper so the Distill screen can show live progress."""
+
+    def __init__(self) -> None:
+        self.state = TopicState()
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    @property
+    def running(self) -> bool:
+        return self.state.running
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.state.message = "Stopping after the current question batch..."
+
+    def start(
+        self,
+        teacher: Teacher,
+        topic: str,
+        target_pairs: int = 200,
+        reference_chunks: list[dict] | None = None,
+        out_root: Path | None = None,
+    ) -> None:
+        if self.state.running:
+            raise RuntimeError("Topic generation is already running.")
+        self.state = TopicState(running=True, message=f"Starting {topic}...")
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._run,
+            args=(teacher, topic, target_pairs, reference_chunks, out_root),
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _run(self, teacher, topic, target_pairs, reference_chunks, out_root) -> None:
+        def _on_progress(message: str) -> None:
+            self.state.message = message
+
+        try:
+            result = generate_topic_pairs(
+                teacher,
+                topic,
+                target_pairs=target_pairs,
+                reference_chunks=reference_chunks,
+                out_root=out_root,
+                stop_event=self._stop,
+                on_progress=_on_progress,
+            )
+            self.state.new_pairs = result.new_pairs
+            self.state.pairs = result.total_pairs
+            self.state.attempts = result.attempts
+            self.state.failures = result.failures
+            self.state.failed = bool(result.stopped and result.total_pairs == 0)
+            self.state.message = result.message
+        except Exception as exc:  # noqa: BLE001
+            self.state.failed = True
+            self.state.message = str(exc)
+        finally:
+            self.state.running = False

@@ -338,22 +338,27 @@ def build_qa_dataset(
     spec: ModelSpec,
     general_fraction: float = 0.30,
     general_limit: int = 4000,
+    topic: str = "",
 ) -> tuple[list[dict], dict]:
     """
-    Build an assistant-style training set: library Q&A plus general instructions.
+    Build an assistant-style training set: topic or library Q&A plus general instructions.
 
     Returns (rows, stats). This is the recommended path - it preserves the
     model's ability to answer questions instead of turning it into a book
-    continuation engine.
+    continuation engine. When topic is set, only that topic's questions are used.
     """
     from . import data_gen
 
-    pairs = data_gen.load_all_pairs()
+    topic = (topic or "").strip()
+    if topic:
+        pairs = data_gen.load_topic_pairs(topic)
+    else:
+        pairs = data_gen.load_all_pairs()
     general = data_gen.general_instruction_rows(limit=general_limit) if general_fraction > 0 else []
 
     if spec.is_tiny:
         # The tiny model has no chat template; train it on the answers as prose.
-        rows = [{"text": p.answer} for p in pairs]
+        rows = [{"text": data_gen.assistant_text(p)} for p in pairs]
         rows += [{"text": g["response"]} for g in general]
         random.shuffle(rows)
         stats = {"library": len(pairs), "general": len(general), "rows": len(rows), "mode": "qa-prose"}
@@ -626,6 +631,7 @@ class TrainJob:
         resume_adapter: str = "",
         raw_text_mode: bool = False,
         general_fraction: float = 0.30,
+        topic: str = "",
     ) -> None:
         if self.state.running:
             raise RuntimeError("A training run is already in progress.")
@@ -635,7 +641,7 @@ class TrainJob:
             target=self._run,
             args=(
                 spec, chunks, epochs, lr, use_compile, sample_every_s,
-                resume_adapter, raw_text_mode, general_fraction,
+                resume_adapter, raw_text_mode, general_fraction, topic,
             ),
             daemon=True,
         )
@@ -655,7 +661,7 @@ class TrainJob:
 
     def _run(
         self, spec, chunks, epochs, lr, use_compile, sample_every_s,
-        resume_adapter, raw_text_mode, general_fraction,
+        resume_adapter, raw_text_mode, general_fraction, topic="",
     ) -> None:
         try:
             info = require_cuda()
@@ -671,7 +677,7 @@ class TrainJob:
             _clear_vram()
             self._plan_and_train(
                 spec, chunks, epochs, lr, use_compile, sample_every_s,
-                resume_adapter, raw_text_mode, general_fraction,
+                resume_adapter, raw_text_mode, general_fraction, topic,
             )
         except Exception as exc:  # noqa: BLE001 - surfaced in the UI
             self.state.failed = True
@@ -683,7 +689,7 @@ class TrainJob:
 
     def _plan_and_train(
         self, spec, chunks, epochs, lr, use_compile, sample_every_s,
-        resume, raw_text_mode, general_fraction,
+        resume, raw_text_mode, general_fraction, topic="",
     ) -> None:
         """Try progressively safer settings until a run completes."""
         attempts: list[dict] = [
@@ -731,6 +737,7 @@ class TrainJob:
                     resume,
                     raw_text_mode,
                     general_fraction,
+                    topic,
                 )
             except Exception as exc:  # noqa: BLE001
                 last_error = str(exc)
@@ -763,6 +770,7 @@ class TrainJob:
         resume_adapter,
         raw_text_mode,
         general_fraction,
+        topic="",
     ) -> None:
         import torch
         from transformers import TrainerCallback
@@ -787,15 +795,23 @@ class TrainJob:
             )
             self._log(f"Raw text mode: {len(rows)} prose examples.")
         else:
-            rows, stats = build_qa_dataset(spec, general_fraction=general_fraction)
+            rows, stats = build_qa_dataset(
+                spec, general_fraction=general_fraction, topic=topic
+            )
             if not rows:
+                if (topic or "").strip():
+                    raise RuntimeError(
+                        f"No questions yet for “{topic.strip()}”. "
+                        "Generate them from the topic before training."
+                    )
                 raise RuntimeError(
                     "No Q&A data yet. Open the Distill tab and generate questions "
-                    "from your books first, or switch on 'Raw text mode' to train on "
+                    "from a topic first, or switch on 'Raw text mode' to train on "
                     "the prose directly."
                 )
+            source = f"topic “{topic.strip()}”" if (topic or "").strip() else "library"
             self.state.changes.append(
-                f"Q&A mode: {stats['library']} library answers + "
+                f"Q&A mode: {stats['library']} {source} answers + "
                 f"{stats['general']} general examples "
                 f"({stats['general'] / max(stats['rows'], 1):.0%} general)."
             )
@@ -827,7 +843,11 @@ class TrainJob:
             grad_ckpt = measured_gc if grad_ckpt is None else grad_ckpt
             self.state.changes.append(
                 f"Batch size {batch} chosen for {probe_len}-token examples "
-                f"(the longest your library produces)."
+                + (
+                    f"(the longest this topic produces)."
+                    if (topic or "").strip()
+                    else "(the longest your library produces)."
+                )
             )
 
         self.state.batch_size = int(batch)

@@ -41,7 +41,11 @@ class RoundConfig:
     topic: str = ""
     rounds: int = 3
     pairs_target: int = 400
-    rounds_per_chunk: int = 1
+    # How many Q&A pairs to request from one book chunk. This is not
+    # rounds_per_chunk: that old field was 1 and was being passed through by
+    # mistake, so each chunk only produced one pair instead of four.
+    pairs_per_chunk: int = 4
+    use_reference: bool = False
     base_model: str = "Qwen2.5-3B-Instruct"
     learning_rate: float = 1e-4
     epochs: float = 1.0
@@ -60,6 +64,7 @@ class DistillState:
     kept_rounds: int = 0
     spent_usd: float = 0.0
     pairs_made: int = 0
+    topic: str = ""
     message: str = "Idle."
     history: list[dict] = field(default_factory=list)
     stopped_reason: str = ""
@@ -106,6 +111,7 @@ class DistillJob:
                     "best_score": self.state.best_score,
                     "spent_usd": self.state.spent_usd,
                     "pairs_made": self.state.pairs_made,
+                    "topic": self.state.topic,
                     "history": self.state.history,
                     "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
                 },
@@ -124,14 +130,18 @@ class DistillJob:
     ) -> None:
         if self.state.running:
             raise RuntimeError("A distillation run is already running.")
+        topic = (cfg.topic or "").strip()
         self.state = DistillState(
             running=True,
             total_rounds=int(cfg.rounds),
+            topic=topic,
             message="Preparing...",
         )
         self.state.best_score = evaluate.best_score()
         prev = self.resume_state()
-        if prev:
+        # Only carry spend and history forward when they belong to this same
+        # topic. A book-only run, or a different topic, starts its own totals.
+        if prev and (prev.get("topic") or "") == topic:
             self.state.round = int(prev.get("round", 0))
             self.state.spent_usd = float(prev.get("spent_usd", 0.0))
             self.state.history = prev.get("history", [])
@@ -167,11 +177,49 @@ class DistillJob:
                 self._save()
 
                 # ---- 1. teacher writes more Q&A -------------------------
-                if teacher is not None:
+                if teacher is not None and (cfg.topic or "").strip():
+                    topic = cfg.topic.strip()
+                    have = len(data_gen.load_topic_pairs(topic))
+                    st.pairs_made = have
+                    st.topic = topic
+                    if have < int(cfg.pairs_target):
+                        ref = list(chunks) if cfg.use_reference and chunks else None
+                        job = data_gen.TopicJob()
+                        job.start(
+                            teacher,
+                            topic,
+                            target_pairs=int(cfg.pairs_target),
+                            reference_chunks=ref,
+                        )
+                        while job.running:
+                            if self._stop.is_set():
+                                job.stop()
+                            st.phase = f"Round {st.round}: {job.state.message}"
+                            st.message = st.phase
+                            time.sleep(2)
+                        st.pairs_made = len(data_gen.load_topic_pairs(topic))
+                        st.spent_usd += self.estimated_cost(
+                            job.state.new_pairs, price_model or teacher.model
+                        )
+                        self._save()
+                        if job.state.failed:
+                            self._fail(job.state.message or "The teacher could not write questions.")
+                            return
+                        if st.pairs_made == 0:
+                            self._fail(f"The teacher produced no usable questions for {topic}.")
+                            return
+
+                        if cfg.spend_cap_usd and st.spent_usd > float(cfg.spend_cap_usd):
+                            self._fail(
+                                f"Stopped: estimated spend ${st.spent_usd:.2f} reached the "
+                                f"${cfg.spend_cap_usd:.2f} cap."
+                            )
+                            return
+                elif teacher is not None:
                     need = max(0, int(cfg.pairs_target) - st.pairs_made)
-                    if need > 0:
-                        per_chunk = max(1, int(cfg.rounds_per_chunk))
-                        want_chunks = max(1, min(len(chunks), need // 3 + 1))
+                    if need > 0 and chunks:
+                        per_chunk = max(1, int(cfg.pairs_per_chunk))
+                        want_chunks = max(1, min(len(chunks), need // per_chunk + 1))
                         todo = chunks[:want_chunks]
                         job = data_gen.QAJob()
                         job.start(todo, teacher, pairs_per_chunk=per_chunk, max_chunks=want_chunks)
@@ -181,9 +229,10 @@ class DistillJob:
                             st.phase = f"Round {st.round}: {job.state.message}"
                             st.message = st.phase
                             time.sleep(2)
+                        produced = int(job.state.pairs)
                         st.pairs_made = len(data_gen.load_all_pairs())
                         st.spent_usd += self.estimated_cost(
-                            job.state.done * per_chunk, price_model or teacher.model
+                            produced, price_model or teacher.model
                         )
                         self._save()
 
@@ -284,6 +333,7 @@ class DistillJob:
                 sample_every_s=600,
                 raw_text_mode=False,
                 general_fraction=0.30,
+                topic=cfg.topic,
             )
         except Exception:
             return None
