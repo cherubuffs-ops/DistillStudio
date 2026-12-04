@@ -200,4 +200,47 @@ def events() -> StreamingResponse:
     return StreamingResponse(stream(), media_type="text/event-stream")
 
 
+@app.get("/api/adapters")
+def adapters() -> dict:
+    from easydistill import model
+
+    items = []
+    for row in model.list_adapters():
+        items.append(
+            {
+                "name": row.get("name", ""),
+                "path": row.get("path", ""),
+                "base": row.get("base_repo", ""),
+                "score": row.get("final_loss"),
+                "is_tiny": bool(row.get("is_tiny")),
+            }
+        )
+    return {"adapters": items}
+
+
+class ExportRequest(BaseModel):
+    adapter_path: str
+    quant: str = "Q4_K_M"
+
+
+@app.post("/api/export")
+def export_model(body: ExportRequest) -> dict:
+    from easydistill import models_io
+
+    result = models_io.export_adapter(body.adapter_path, quant=body.quant)
+    return {
+        "ok": result.ok,
+        "message": result.message,
+        "gguf": result.gguf_path,
+        "steps": result.steps,
+    }
+
+
+@app.get("/api/export/tools")
+def export_tools() -> dict:
+    from easydistill import models_io
+
+    return models_io.tools_status()
+
+
 app.mount("/static", StaticFiles(directory=WEB), name="static")

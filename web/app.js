@@ -85,6 +85,37 @@ document.getElementById("start").onclick = async () => {
 
 document.getElementById("gear").onclick = () => document.getElementById("settings").showModal();
 
+async function loadAdapters() {
+  const data = await fetch("/api/adapters").then((r) => r.json());
+  const select = document.getElementById("adapter");
+  select.innerHTML = "";
+  for (const item of data.adapters || []) {
+    if (item.is_tiny) continue;
+    const option = document.createElement("option");
+    option.value = item.path;
+    option.textContent = item.name;
+    select.appendChild(option);
+  }
+}
+
+document.getElementById("export").onclick = async () => {
+  const msg = document.getElementById("export-msg");
+  const path = document.getElementById("adapter").value;
+  if (!path) {
+    msg.textContent = "Train a model first, then it will appear here.";
+    return;
+  }
+  msg.textContent = "Merging and converting. This takes a few minutes and does not use the GPU.";
+  const data = await fetch("/api/export", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ adapter_path: path, quant: "Q4_K_M" }),
+  }).then((r) => r.json());
+  msg.textContent = data.message;
+};
+
+loadAdapters();
+
 const events = new EventSource("/api/events");
 events.onmessage = (event) => {
   const data = JSON.parse(event.data);

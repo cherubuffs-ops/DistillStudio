@@ -25,6 +25,7 @@ for him, do not hand him commands to run unless he asks for them).
 | Drag & drop PDF / TXT / EPUB into a Library panel | **WORKS** (optional reference; not required to distill) |
 | Download public-domain books by title (Project Gutenberg) | **WORKS** (via mirror, see §7) |
 | Model picker: Qwen2.5-1.5B (default), Qwen2.5-3B, Custom HF, Tiny ~50M | **WORKS** (3B QLoRA verified, see §12; Custom still untested) |
+| Export a trained adapter to GGUF and open it in LM Studio | **WORKS** (3B → Q4_K_M, verified answering) |
 | QLoRA 4-bit for ≥3B | **CODED, UNTESTED** |
 | Train button, live loss graph, progress bar, sample box | **WORKS** |
 | Coach tab: coach asks, model answers twice, DPO training | **UI SHELL ONLY — NOT WIRED** |
@@ -57,7 +58,9 @@ for him, do not hand him commands to run unless he asks for them).
 `datasets 3.6.0`, `bitsandbytes 0.50.2`, `gradio 5.50.0`, `pypdf 7.2.0`,
 `EbookLib 0.21`, `openai 3.63.0`, `nvidia-ml-py 13.615.71`.
 
-Full list: `requirements.txt`. Torch is installed separately (CUDA wheel index).
+full list: `requirements.txt`. Torch is installed separately (CUDA wheel index).
+`gguf==0.19.0` is used only to verify an exported file; `fastapi==0.163.2`,
+`uvicorn==0.55.0`, and `starlette==0.52.1` serve the new local UI.
 
 ### GPU facts measured on this machine
 - `torch.cuda.get_arch_list()` includes `sm_120` → native Blackwell kernels present.
@@ -253,9 +256,18 @@ must be phased: generate with the teacher -> free VRAM -> train the student.
 
 Work is on branch `distill-v2`. `main` stays at the book-era app (`b21da03`).
 
-1. **Milestone 6 — GGUF export** for Ollama or LM Studio, then `setup.bat`, and one full overnight run.
+1. **`setup.bat`** (install uv, Python 3.12, torch cu128, pinned deps, and the GGUF tools), then one full overnight run end to end.
    The new local UI is up at `http://127.0.0.1:7861` (`uvicorn server.main:app --host 127.0.0.1 --port 7861`). Gradio on port 7860 is still there.
+   Export works: `data/exports/<adapter>/` holds the merged weights, the GGUF, and `Modelfile`.
    Do not delete Gradio, the library, or adapters until Marcus says so.
+
+### GGUF export tools (outside the repo, on purpose)
+`~/EasyDistill-tools/` holds the llama.cpp pieces, installed 2026-12-04:
+- `src/llama.cpp-b12994/convert_hf_to_gguf.py` (needs its sibling `conversion/` folder)
+- `llama/llama-quantize.exe`, `llama/llama-cli.exe` (build b12994, CPU x64)
+The app finds them automatically. The Python `gguf` package reads the result back
+for verification. Ollama is **not installed** on this machine; LM Studio is, and
+`lms import --user-repo <owner/name>` is how a finished GGUF gets in.
 
 Throwaway adapters in `data/adapters` are still on disk. Do not delete them unless
 Marcus asks.
@@ -297,6 +309,7 @@ Marcus asks.
 | 2026-12-04 13:55 | **M4.** 120 questions sampled twice on Qwen2.5-1.5B 4-bit, then the teacher ranked them with the student unloaded. **100** preference pairs. DPO ran **6** steps in **3.67 s**, train loss **0.702**. Before topic **73.33** / general **100**. After topic **73.33** / general **100**. The adapter was **not kept**, because the score did not go up. The Distill screen has an optional preference switch, off by default. |
 | 2026-12-04 14:20 | **M5.** Unsloth was not installed: a dry run would replace torch 2.9.1+cu128 with a plain torch 2.14.1 wheel. Kept the current TRL/PEFT path. Qwen2.5-3B QLoRA: **29 steps in 14.8 s**, loss **3.84 → 1.50** (average train loss **1.989**). Peak VRAM **14.2 GB**. RAM **22.2 → 26.1 GB** of 47 GB, no spill. Adapter `qwen2-5-3b-instruct_20261204_142027`. The check script first printed FAIL because it treated a blank NaN loss as the starting point; the trainer log is the real result. |
 | 2026-12-04 14:35 | **New UI, first slice.** `http://127.0.0.1:7861` serves the topic → student/teacher → cap → Start screens. Page returned 200 with the topic heading. GPU endpoint reported the RTX 5070 Ti. An empty topic is refused. Start calls the real distill job. Gradio is unchanged. GGUF export is not done. |
+| 2026-12-04 14:49 | **M6.** `models_io.py` merges an adapter, converts to GGUF, quantizes, and imports. Tools: llama.cpp **b12994** converter + `llama-quantize.exe` in `~/EasyDistill-tools`; `gguf 0.19.0`; Ollama absent, LM Studio present. Real 3B adapter → **Q4_K_M, 1840.5 MB, architecture qwen2, 434 tensors**. llama.cpp answered at **28.5 tok/s**. Imported into LM Studio as `qwen2-5-3b-q4km`, loaded in **2.76 s**, and answered over LM Studio's API (40 prompt + 80 completion tokens). The tiny from-scratch model is refused with a plain-English reason because its random start weights were never saved. |
 
 ### Known rough edges reported by the user at 15:20
 - ~~"Didn't let me upload ALL my PDFs"~~ **DIAGNOSED**: audited every PDF
