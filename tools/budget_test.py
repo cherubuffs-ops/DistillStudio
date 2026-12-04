@@ -1,0 +1,95 @@
+"""
+Prove generation stops before a $0.05 cap, using a fake teacher.
+
+Run:  .venv\\Scripts\\python.exe tools\\budget_test.py
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from easydistill import data_gen  # noqa: E402
+from easydistill.budget import SpendLedger  # noqa: E402
+
+PASS, FAIL = "[ok]", "[FAIL]"
+failures = 0
+
+
+def check(label: str, condition: bool, detail: str = "") -> None:
+    global failures
+    if condition:
+        print(f"{PASS} {label}" + (f"  ({detail})" if detail else ""))
+    else:
+        failures += 1
+        print(f"{FAIL} {label}" + (f"  ({detail})" if detail else ""))
+
+
+class MeteredTeacher:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def ask_full(self, prompt, max_tokens=1600, temperature=0.8, system=None):
+        self.calls += 1
+        if "Plan a curriculum" in prompt:
+            body = {
+                "subtopics": [
+                    {"title": "Linear equations", "focus": "Solve for x."},
+                    {"title": "Slopes", "focus": "Rise over run."},
+                    {"title": "Word problems", "focus": "Turn a sentence into an equation."},
+                ]
+            }
+        else:
+            body = {
+                "pairs": [
+                    {
+                        "q": "What does a slope of 2 mean?",
+                        "reasoning": "1. Slope is rise over run. 2. A slope of 2 rises two units for each unit across. 3. The line gets steeper as the number grows.",
+                        "a": "The line rises two units for every one unit it runs.",
+                    }
+                ]
+            }
+        return data_gen.TeacherReply(json.dumps(body), "stop", prompt_tokens=100, completion_tokens=100)
+
+
+def main() -> int:
+    table = {"metered": (20.0, 20.0), "local": (0.0, 0.0)}
+    ledger = SpendLedger(0.05, "metered-teacher", table=table)
+    teacher = MeteredTeacher()
+    with tempfile.TemporaryDirectory() as td:
+        result = data_gen.generate_topic_pairs(
+            teacher,
+            "algebra drill",
+            target_pairs=12,
+            reference_chunks=[],
+            out_root=Path(td),
+            pairs_per_call=4,
+            subtopic_count=3,
+            budget=ledger,
+        )
+    print(result.message)
+    print(f"calls={teacher.calls} spent={ledger.spent:.4f} tokens={ledger.prompt_tokens}+{ledger.completion_tokens}")
+    check("stopped by the cap", "cap" in result.message.lower())
+    check("spent stays under $0.05", ledger.spent <= 0.05 + 1e-9, f"{ledger.spent:.4f}")
+    check("did not finish every subtopic", teacher.calls < 4, str(teacher.calls))
+    estimate = ledger.preflight(4)
+    print(f"preflight for 4 calls: ${estimate:.4f}")
+    check("preflight is above the cap", estimate > 0.05, f"{estimate:.4f}")
+
+    free = SpendLedger(2.0, "qwen/qwen3.5-9b", table=table)
+    check("local model estimates $0", free.preflight(10) == 0.0, str(free.preflight(10)))
+
+    print()
+    if failures:
+        print(f"{failures} check(s) failed.")
+    else:
+        print("All checks passed.")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

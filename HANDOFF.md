@@ -253,9 +253,7 @@ must be phased: generate with the teacher -> free VRAM -> train the student.
 
 Work is on branch `distill-v2`. `main` stays at the book-era app (`b21da03`).
 
-1. **Milestone 3 — real dollar cap** from the API's token counts, checked before
-   every teacher call.
-2. **Milestone 4 — optional best-of-N then DPO.** `trl.DPOConfig` / `DPOTrainer` are
+1. **Milestone 4 — optional best-of-N then DPO.** `trl.DPOConfig` / `DPOTrainer` are
    present; fields `beta`, `loss_type`, `max_length`, `precompute_ref_log_probs` exist.
    Teacher and student must not be on the GPU at the same time (§8.10).
 3. **Milestone 5 — try Unsloth without breaking torch cu128, and actually run 3B QLoRA.**
@@ -298,6 +296,7 @@ Marcus asks.
 | 2026-12-04 12:25 | **M0.** Working tree clean. No stray `_c.js` in the project. Branch `distill-v2` pushed from `b21da03`. `gpu_check.py`: torch 2.9.1+cu128, RTX 5070 Ti, sm_120, bf16, matmul **94.7 TFLOP/s**, PASS. `smoke_test.py`: all checks passed (it re-saved Alice and added then removed two sample files; the 42-book library was not deleted). |
 | 2026-12-04 12:39 | **M1.** Topic distillation no longer needs books. `topic_logic_test.py` passed (dedupe, truncated replies dropped, pairs-per-chunk default is 4). Live LM Studio teacher `qwen/qwen3.5-9b` at `127.0.0.1:1234`, **0 reference chunks**: **203** questions on medieval history, **23** subtopics, **34** replies, **0** unreadable (**0.0%**), **269.8 s**. Saved under `data/topics/` (gitignored). |
 | 2026-12-04 13:38 | **M2.** Held-out quiz is stored apart from training and filtered by question text. `eval_logic_test.py` passed (new run spend stays 0, resume keeps round 2 and $1.25, exact match, stable judge). Live check: **8** topic questions + **4** general, **0** of them in the **203** training questions. Base Qwen2.5-1.5B answered in 4-bit because only **3.39 GB** was free (teacher already on the GPU). Same answers judged twice: topic **68.33** and **68.33** (gap **0.00**), general **100** and **100**. |
+| 2026-12-04 13:45 | **M3.** Spend uses `usage.prompt_tokens` and `usage.completion_tokens`. The cap is checked before the call is sent. `budget_test.py`: a metered fake teacher stopped at **$0.0040** before a call that would pass a **$0.05** cap (1 call, not the whole quiz). Live local teacher on photosynthesis: preflight **$0.0000**, actual **$0.0000** from **430** prompt tokens and **623** completion tokens. Prices are editable in the settings file under `price_table`. Local models stay $0. |
 
 ### Known rough edges reported by the user at 15:20
 - ~~"Didn't let me upload ALL my PDFs"~~ **DIAGNOSED**: audited every PDF

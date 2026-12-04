@@ -143,6 +143,14 @@ def count_cached() -> int:
 
 
 # --- Teacher client ---------------------------------------------------------
+@dataclass
+class TeacherReply:
+    content: str
+    finish_reason: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+
 class Teacher:
     """OpenAI-compatible client with the quirks of reasoning models handled."""
 
@@ -175,6 +183,18 @@ class Teacher:
         the entire token budget on hidden reasoning and return an empty string
         with finish_reason="length".
         """
+        reply = self.ask_full(
+            prompt, max_tokens=max_tokens, temperature=temperature, system=system
+        )
+        return reply.content, reply.finish_reason
+
+    def ask_full(
+        self,
+        prompt: str,
+        max_tokens: int = 1600,
+        temperature: float = 0.8,
+        system: str | None = None,
+    ) -> TeacherReply:
         resp = self._client.chat.completions.create(
             model=self.model,
             messages=[
@@ -187,8 +207,13 @@ class Teacher:
             extra_body={"reasoning_effort": "none"},
         )
         choice = resp.choices[0]
-        content = (choice.message.content or "").strip()
-        return content, (choice.finish_reason or "")
+        usage = getattr(resp, "usage", None)
+        return TeacherReply(
+            content=(choice.message.content or "").strip(),
+            finish_reason=(choice.finish_reason or ""),
+            prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
+            completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+        )
 
 
 # --- Generation job ---------------------------------------------------------
@@ -540,16 +565,35 @@ def _progress(callback: Callable[[str], None] | None, message: str) -> None:
         callback(message)
 
 
-def _ask_outline(teacher: Teacher, topic: str, count: int, reference: str) -> tuple[list[dict] | None, str]:
-    """One outline call. None means the reply was empty, truncated, or unreadable."""
+def teacher_call(teacher, prompt: str, max_tokens: int, temperature: float, system: str, budget=None):
+    """One teacher call. finish_reason 'cap' means the call was not sent."""
+    if budget is not None and not budget.allow(prompt, max_tokens):
+        return TeacherReply("", "cap", 0, 0)
+    if hasattr(teacher, "ask_full"):
+        reply = teacher.ask_full(
+            prompt, max_tokens=max_tokens, temperature=temperature, system=system
+        )
+    else:
+        content, finish = teacher.ask(
+            prompt, max_tokens=max_tokens, temperature=temperature, system=system
+        )
+        reply = TeacherReply(content, finish, 0, 0)
+    if budget is not None and reply.finish_reason != "cap":
+        budget.add(reply.prompt_tokens, reply.completion_tokens)
+    return reply
+
+
+def _ask_outline(teacher: Teacher, topic: str, count: int, reference: str, budget=None) -> tuple[list[dict] | None, str]:
+    """One outline call. None means the reply was empty, truncated, unreadable, or over budget."""
     from . import curriculum as _curriculum
 
-    content, finish = teacher.ask(
-        _curriculum.outline_prompt(topic, count, reference),
-        max_tokens=1400,
-        temperature=0.3,
-        system=_curriculum.TOPIC_SYSTEM,
+    prompt = _curriculum.outline_prompt(topic, count, reference)
+    reply = teacher_call(
+        teacher, prompt, 1400, 0.3, _curriculum.TOPIC_SYSTEM, budget
     )
+    if reply.finish_reason == "cap":
+        return None, "cap"
+    content, finish = reply.content, reply.finish_reason
     if not content or finish == "length":
         return None, "truncated" if finish == "length" else "empty"
     data = _extract_json(content)
@@ -568,18 +612,18 @@ def _ask_pairs(
     avoid: list[str],
     seen: set[str],
     max_tokens: int,
+    budget=None,
 ) -> tuple[list[dict] | None, str]:
     """One question call. None means the reply was rejected as a whole."""
     from . import curriculum as _curriculum
 
-    content, finish = teacher.ask(
-        _curriculum.pair_prompt(
-            topic, subtopic["title"], subtopic["focus"], count, reference, avoid
-        ),
-        max_tokens=max_tokens,
-        temperature=0.5,
-        system=_curriculum.TOPIC_SYSTEM,
+    prompt = _curriculum.pair_prompt(
+        topic, subtopic["title"], subtopic["focus"], count, reference, avoid
     )
+    reply = teacher_call(teacher, prompt, max_tokens, 0.5, _curriculum.TOPIC_SYSTEM, budget)
+    if reply.finish_reason == "cap":
+        return None, "cap"
+    content, finish = reply.content, reply.finish_reason
     if not content or finish == "length":
         return None, "truncated" if finish == "length" else "empty"
     data = _extract_json(content)
@@ -598,6 +642,7 @@ def generate_topic_pairs(
     on_progress: Callable[[str], None] | None = None,
     pairs_per_call: int = 6,
     subtopic_count: int | None = None,
+    budget=None,
 ) -> TopicGenResult:
     """
     Write question + reasoning + answer items for a topic.
@@ -650,9 +695,16 @@ def generate_topic_pairs(
                 return stopped_result("Stopped before planning the topic.", attempts, failures, [], before)
             _progress(on_progress, f"Planning subtopics for {topic}...")
             try:
-                found, reason = _ask_outline(teacher, topic, want, reference)
+                found, reason = _ask_outline(teacher, topic, want, reference, budget)
             except Exception as exc:  # noqa: BLE001
                 found, reason = None, str(exc)[:160]
+            if reason == "cap":
+                return stopped_result(
+                    f"Stopped before planning: the next teacher call would pass the "
+                    f"${budget.cap_usd:.2f} cap. ${budget.spent:.4f} has been spent. "
+                    f"Questions already saved were kept.",
+                    attempts, failures, [], before,
+                )
             if found and len(found) > len(best):
                 best = found
             if found and len(found) >= minimum:
@@ -691,8 +743,26 @@ def generate_topic_pairs(
                 f"{have}/{target} questions · writing “{subtopic['title']}”",
             )
             batch, call_attempts, call_failures, problem = _call_pairs_with_retry(
-                teacher, topic, subtopic, per_call, reference, avoid, seen
+                teacher, topic, subtopic, per_call, reference, avoid, seen, budget
             )
+            if problem == "cap":
+                total = len(load_topic_pairs(topic, out_root))
+                cap = getattr(budget, "cap_usd", 0.0)
+                spent = getattr(budget, "spent", 0.0)
+                return TopicGenResult(
+                    topic=topic,
+                    total_pairs=total,
+                    new_pairs=max(0, total - before),
+                    attempts=attempts,
+                    failures=failures,
+                    subtopics=[s["title"] for s in subtopics],
+                    message=(
+                        f"Stopped: the next teacher call would pass the ${cap:.2f} cap. "
+                        f"${spent:.4f} spent. {total} questions were saved."
+                    ),
+                    stopped=True,
+                    elapsed=time.perf_counter() - started,
+                )
             attempts += call_attempts
             failures += call_failures
             if batch is None:
@@ -749,6 +819,7 @@ def _call_pairs_with_retry(
     reference: str,
     avoid: list[str],
     seen: set[str],
+    budget=None,
 ) -> tuple[list[dict] | None, int, int, str]:
     """
     Ask once. On an empty, truncated, or unreadable reply, ask once more for
@@ -760,10 +831,12 @@ def _call_pairs_with_retry(
     """
     try:
         batch, reason = _ask_pairs(
-            teacher, topic, subtopic, count, reference, avoid, seen, max_tokens=3200
+            teacher, topic, subtopic, count, reference, avoid, seen, max_tokens=3200, budget=budget
         )
     except Exception as exc:  # noqa: BLE001
         batch, reason = None, str(exc)[:160]
+    if reason == "cap":
+        return None, 0, 0, "cap"
     if batch is not None:
         return batch, 1, 0, ""
 
@@ -777,9 +850,12 @@ def _call_pairs_with_retry(
             avoid,
             seen,
             max_tokens=3600,
+            budget=budget,
         )
     except Exception as exc:  # noqa: BLE001
         return None, 2, 2, str(exc)[:160]
+    if retry_reason == "cap":
+        return None, 1, 0, "cap"
     if retry is None:
         return None, 2, 2, retry_reason or reason
     return retry, 2, 1, ""
@@ -808,6 +884,7 @@ class TopicJob:
         target_pairs: int = 200,
         reference_chunks: list[dict] | None = None,
         out_root: Path | None = None,
+        budget=None,
     ) -> None:
         if self.state.running:
             raise RuntimeError("Topic generation is already running.")
@@ -815,12 +892,12 @@ class TopicJob:
         self._stop.clear()
         self._thread = threading.Thread(
             target=self._run,
-            args=(teacher, topic, target_pairs, reference_chunks, out_root),
+            args=(teacher, topic, target_pairs, reference_chunks, out_root, budget),
             daemon=True,
         )
         self._thread.start()
 
-    def _run(self, teacher, topic, target_pairs, reference_chunks, out_root) -> None:
+    def _run(self, teacher, topic, target_pairs, reference_chunks, out_root, budget) -> None:
         def _on_progress(message: str) -> None:
             self.state.message = message
 
@@ -833,6 +910,7 @@ class TopicJob:
                 out_root=out_root,
                 stop_event=self._stop,
                 on_progress=_on_progress,
+                budget=budget,
             )
             self.state.new_pairs = result.new_pairs
             self.state.pairs = result.total_pairs

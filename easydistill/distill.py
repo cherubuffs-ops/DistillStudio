@@ -222,6 +222,14 @@ class DistillJob:
                 topic_items = [item for item in items if item.group != "general"]
                 items = topic_items[: max(0, cfg.eval_items - len(general))] + general
 
+            from .budget import SpendLedger
+
+            ledger = SpendLedger(
+                float(cfg.spend_cap_usd or 0),
+                (price_model or getattr(teacher, "model", "") or "local"),
+            )
+            ledger.spent = float(st.spent_usd)
+
             for r in range(int(st.completed_rounds), int(cfg.rounds)):
                 if self._stop.is_set():
                     st.message = "Stopped by the user."
@@ -238,7 +246,7 @@ class DistillJob:
                     have = len(data_gen.load_topic_pairs(topic))
                     st.pairs_made = have
                     st.topic = topic
-                    if have < int(cfg.pairs_target):
+                    if have < int(cfg.pairs_target) and not ledger.stopped:
                         ref = list(chunks) if cfg.use_reference and chunks else None
                         job = data_gen.TopicJob()
                         job.start(
@@ -246,6 +254,7 @@ class DistillJob:
                             topic,
                             target_pairs=int(cfg.pairs_target),
                             reference_chunks=ref,
+                            budget=ledger,
                         )
                         while job.running:
                             if self._stop.is_set():
@@ -254,9 +263,7 @@ class DistillJob:
                             st.message = st.phase
                             time.sleep(2)
                         st.pairs_made = len(data_gen.load_topic_pairs(topic))
-                        st.spent_usd += self.estimated_cost(
-                            job.state.new_pairs, price_model or teacher.model
-                        )
+                        st.spent_usd = ledger.spent
                         self._save()
                         if job.state.failed:
                             self._fail(job.state.message or "The teacher could not write questions.")

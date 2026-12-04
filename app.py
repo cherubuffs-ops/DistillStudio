@@ -668,7 +668,11 @@ def build() -> gr.Blocks:
                 return f"**Teacher failed:** {exc}"
 
         def _dist_estimate(pairs, name):
-            return round(DJOB.estimated_cost(int(pairs), name or ""), 3)
+            from easydistill.budget import SpendLedger
+
+            calls = 1 + max(1, int(pairs) // 6)
+            ledger = SpendLedger(cap_usd=10_000, model_name=name or "local")
+            return round(ledger.preflight(calls), 4)
 
         def _dist_start(topic, use_reference, base, rounds, pairs, lr, epochs, url, name, key, cap):
             if DJOB.running:

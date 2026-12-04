@@ -41,6 +41,14 @@ DEFAULT_SETTINGS: dict = {
     "coach_api_key": "",
     "last_model": "Qwen2.5-1.5B-Instruct",
     "hf_token": "",
+    # USD per 1 million tokens. Edit these in the settings file. Local models stay free.
+    "price_table": {
+        "gpt-4o-mini": {"prompt": 0.15, "completion": 0.60},
+        "gpt-4o": {"prompt": 2.50, "completion": 10.00},
+        "gpt-4.1-mini": {"prompt": 0.40, "completion": 1.60},
+        "claude-3-5-haiku": {"prompt": 0.80, "completion": 4.00},
+        "local": {"prompt": 0.0, "completion": 0.0},
+    },
 }
 
 
