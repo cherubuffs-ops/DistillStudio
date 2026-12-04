@@ -1,0 +1,310 @@
+﻿# EasyDistill — HANDOFF
+
+> **Read this first.** This file is the single source of truth for the state of the
+> EasyDistill build. Update it at the end of every work session. If a future session is
+> unsure what is done, what is broken, or what to do next, the answer is in here.
+>
+> Last updated: 2026-12-03 15:20 (America/New_York)
+
+---
+
+## 1. What this project is
+
+A Windows 11 desktop app for fine-tuning a small language model on a personal book
+library, entirely on local hardware. Runs as a Gradio web UI in a browser window.
+
+Owner: Marcus (product manager, not a coder — explain in plain English, do the work
+for him, do not hand him commands to run unless he asks for them).
+
+| Requirement | Status |
+|---|---|
+| Drag & drop PDF / TXT / EPUB into a Library panel | **WORKS** |
+| Download public-domain books by title (Project Gutenberg) | **WORKS** (via mirror, see §7) |
+| Model picker: Qwen2.5-1.5B (default), Qwen2.5-3B, Custom HF, Tiny ~50M | **WORKS** (3B + Custom untested, see §6) |
+| QLoRA 4-bit for ≥3B | **CODED, UNTESTED** |
+| Train button, live loss graph, progress bar, sample box | **WORKS** |
+| Coach tab: coach asks, model answers twice, DPO training | **UI SHELL ONLY — NOT WIRED** |
+| Chat tab | **WORKS** |
+| Save / load models | **WORKS** (save + load adapters) |
+| API key in local settings file, never in code | **WORKS** |
+| GPU name check, stop if CPU fallback | **WORKS** |
+| bf16, biggest batch that fits, grad checkpointing, torch.compile | **WORKS** (compile falls back) |
+| GPU usage + tokens/sec on training screen | **WORKS** |
+| OOM → lower batch / switch to QLoRA, and say what changed | **WORKS** |
+
+---
+
+## 2. Hardware and environment (verified, not assumed)
+
+| Item | Value |
+|---|---|
+| GPU | NVIDIA GeForce RTX 5070 Ti, 16303 MiB, **Blackwell sm_120** |
+| Driver | 621.01 |
+| CPU / RAM | Ryzen 9 9900X / 48 GB |
+| OS | Windows 11 (10.0.26200) |
+| Project path | this folder (the directory that contains `EasyDistill.bat`) |
+| Python | 3.12.9 **inside** `.venv` (system has 3.14/3.15 — too new, do not use) |
+| Package manager | `uv` 0.9.22 (venv has pip too) |
+| Settings file | `%LOCALAPPDATA%\EasyDistill\settings.json` (outside project on purpose) |
+
+### Verified PyTorch / library pins
+`torch 2.9.1+cu128` (installed from `https://download.pytorch.org/whl/cu128`),
+`transformers 4.57.6`, `trl 0.29.1`, `peft 0.22.0`, `accelerate 1.16.0`,
+`datasets 3.6.0`, `bitsandbytes 0.50.2`, `gradio 5.50.0`, `pypdf 7.2.0`,
+`EbookLib 0.21`, `openai 3.63.0`, `nvidia-ml-py 13.615.71`.
+
+Full list: `requirements.txt`. Torch is installed separately (CUDA wheel index).
+
+### GPU facts measured on this machine
+- `torch.cuda.get_arch_list()` includes `sm_120` → native Blackwell kernels present.
+- bf16 supported and used. Real bf16 matmul: **94.4 TFLOP/s**.
+- Do **not** tell the user bf16 is unsupported. It is supported and enabled.
+
+---
+
+## 3. How to run it
+
+```
+EasyDistill.bat
+```
+Double-click that file in the project folder. Opens `http://127.0.0.1:7860`. Bound to localhost only (not exposed to the network).
+
+Headless launch (what the agent uses), run from the project folder:
+```powershell
+Start-Process -FilePath ".\.venv\Scripts\python.exe" -ArgumentList "app.py" `
+  -RedirectStandardOutput "app_out.log" -RedirectStandardError "app_err.log" -WindowStyle Hidden
+```
+
+### Diagnostic scripts (all under `tools/`)
+| Script | Purpose |
+|---|---|
+| `gpu_check.py` | Proves CUDA + sm_120 + bf16. Exit 1 on failure. |
+| `smoke_test.py` | Library, chunking, EPUB/TXT import, settings, Gradio. No GPU needed. |
+| `engine_test.py` | Full train + chat round trip. `--tiny` for the fast path. |
+| `batch_check.py` | Checks batch-size estimate is fast and sane. |
+| `oom_diag.py` | Proves VRAM is released between failed batch attempts. |
+
+---
+
+## 4. File map
+
+```
+EasyDistill/
+  EasyDistill.bat            launcher
+  app.py                   all Gradio UI + wiring (Library, Train, Chat, Coach)
+  requirements.txt         non-torch deps
+  HANDOFF.md               this file
+  easydistill/
+    __init__.py
+    config.py              paths, model catalogue, settings load/save, defaults
+    library.py             import, extract, clean, chunk, Gutenberg download, search
+    model.py               loading, LoRA/QLoRA, batch estimate, training, chat
+    gpu.py                 NVML telemetry (GpuMonitor) + RateMeter
+  data/
+    library/               one .txt + index.json per book
+    adapters/<name>/       saved LoRA adapters + easydistill_manifest.json
+    runs/                  trainer output dirs
+    tiny/                  from-scratch model artifacts
+  tools/                   diagnostics (see §3)
+```
+
+---
+
+## 5. What is verified working (with evidence)
+
+- **Library**: downloaded *Alice's Adventures in Wonderland* → 143,943 chars → 161 chunks.
+  Gutenberg header/footer stripped. TXT and EPUB import tested. Short/empty files rejected
+  with a readable message.
+- **Training (the important one)**: real end-to-end run through the actual `TrainJob`:
+  - Qwen2.5-1.5B, 60 chunks, 1 epoch → **20 steps in 24 s**, loss **3.05 → 1.43**.
+  - UI run: 161 chunks, 2 epochs → **108 steps, final loss 1.236**, adapter saved.
+  - Batch size auto-chosen **3** for 448-token examples. No OOM, no RAM spill.
+  - Live sample box produced real text during training.
+- **Chat**: loads base + adapter, replies. (Reply quality after 1 epoch on one book is
+  still generic — that is expected and is the reason the Coach/DPO tab exists.)
+- **GPU HUD**: real NVML numbers (load %, VRAM, temp, power, tokens/sec).
+- **VRAM cap**: prevents Windows/driver "sysmem fallback" from spilling into RAM.
+
+---
+
+## 6. Known gaps / not yet verified
+
+1. **Coach tab is a UI shell.** Settings save, "Test connection" works, but the DPO
+   loop (questions → two answers → judge → preference pairs → DPO train → score chart)
+   is **not implemented**. This is the biggest remaining feature.
+2. **Qwen2.5-3B + QLoRA path is coded but never run.** 4-bit NF4 config is in
+   `_quant_config()`. Needs a real test; expect batch 1–2.
+3. **Custom Hugging Face model** path is coded but only smoke-tested indirectly.
+   `trust_remote_code` was deliberately **removed** (see §8).
+4. **`torch.compile` on Windows** is untested in a real run. It is wrapped in
+   try/except and falls back with a visible note, so it cannot break a run.
+5. **Batch size is conservative** (3 rather than the true 4). Correct but ~25% slower
+   than optimal. Acceptable; do not "fix" by guessing upward.
+6. **Tiny-from-scratch** trains and saves, but output is gibberish after a few steps
+   — expected for a randomly initialised 50M model. Needs many more steps to be fun.
+7. **No desktop shortcut / installer yet.** Launcher is a .bat file.
+8. **Sample text during training** currently uses the model *without* the adapter
+   properly synced in some cases — it does generate, but treat it as indicative.
+
+---
+
+## 7. Project Gutenberg — important
+
+`www.gutenberg.org` returns **HTTP 503** from this machine/network, and
+`gutendex.com` search frequently times out. Do not "fix" this by telling the user
+his internet is broken.
+
+Working download mirror (verified, 10 books):
+```
+https://gutenberg.pglaf.org/cache/epub/{id}/pg{id}.txt
+```
+`library.py` tries pglaf first, then gutenberg.org, then the old `/files/` path.
+Verified ids: 11, 1342, 84, 2701, 1661, 98, 345, 5200, 132, 2680.
+
+---
+
+## 8. Hard-won lessons — do not regress these
+
+These cost hours. Each one is a real bug that was found and fixed.
+
+### 8.1 Windows "sysmem fallback" spills VRAM into RAM
+Symptom the user saw: Task Manager showed **30 GB pushed from VRAM into RAM**, VRAM
+pinned at 15.9/16 GB and RAM at 45/48 GB, with training crawling.
+Cause: NVIDIA driver silently lends system RAM over PCIe instead of raising OOM.
+Fix: `cap_vram_fraction()` in `model.py` calls `torch.cuda.set_per_process_memory_fraction`
+based on **currently free** VRAM (not total), so PyTorch raises a clean OOM at the
+boundary. Called at the top of `load_base_model()`.
+
+### 8.2 Don't clear VRAM inside an `except` block
+A live traceback keeps the failed computation graph (and its VRAM) alive. Clearing
+inside the handler frees nothing and every retry starts worse. Always set a `failed`
+flag, leave the handler, *then* clear. This was leaking ~11 GB per retry.
+Fixed in `probe_batch_size()` and in `TrainJob._plan_and_train()`.
+
+### 8.3 Probe memory with realistic sequence length
+Probing at `MAX_SEQ_LEN` (1024) overestimates by 3–4×; book chunks are ~300–450
+tokens. `realistic_seq_len()` computes the 95th percentile from the real dataset.
+
+### 8.4 Probe the LoRA-wrapped model, not the bare one
+Without LoRA, PyTorch builds gradients for all 1.5B params and the measurement is
+meaningless. `_attach_lora()` runs **before** `probe_batch_size()`.
+
+### 8.5 Activation memory scales with `intermediate_size`, not `hidden_size`
+Qwen2.5-1.5B: hidden 1536, intermediate **8960** (~6×). Using hidden_size
+underestimated memory 6×. Measured truth: **2.43 GB per sample** at 384 tokens with
+LoRA; formula constant **19** is calibrated from that measurement.
+
+### 8.6 `torch.cuda.memory_allocated()` reports reserved cache, not device usage
+Use the allocator's reserved figure for "this process" and NVML for device-wide.
+Do not display NVML used as if it were all EasyDistill's.
+
+### 8.7 Reasoning models will burn the whole budget and return nothing
+Qwen3.5-9B in LM Studio returned **content="" with 5,900-11,900 chars of
+`reasoning_content` and `finish_reason=length`**. `/no_think`, prompt-level
+"no think", and `chat_template_kwargs.enable_thinking=False` all failed.
+**`extra_body={"reasoning_effort": "none"}` works** — 1.5s instead of 13s, clean JSON.
+Always set it when using a reasoning model as the teacher. Also set a high
+`max_tokens` and check `finish_reason`, because silent truncation looks like an
+empty reply.
+
+### 8.8 Raw-text fine-tuning destroys assistant behaviour
+Measured directly: base Qwen2.5-1.5B answered "What is 2+2?" with
+"The sum of two plus two is four." After 17,820 steps of raw book text the same
+adapter answered with a rambling continuation about favourite colours. Loss looked
+fine (1.15) - the model simply learned "continue the book" instead of "answer the
+question". This is why chat-format Q&A plus general-instruction mixing is required,
+and why raw text must be opt-in, not the default.
+
+### 8.9 LM Studio ports
+LM Studio's **public** OpenAI-compatible server is `http://127.0.0.1:1234/v1`
+(no key needed). The `llama-server.exe` process may also listen on a random
+internal port with an `--api-key`; ignore that one, it is not the user-facing API.
+
+### 8.10 VRAM contention with LM Studio
+A 9B GGUF loaded in LM Studio took 15.1 GB of the 16.3 GB card, leaving ~940 MB.
+The teacher and the student **cannot** be resident simultaneously. Any pipeline
+must be phased: generate with the teacher -> free VRAM -> train the student.
+
+---
+
+## 9. Security posture (reviewed 2026-12-03)
+
+- API key lives only in `%LOCALAPPDATA%\EasyDistill\settings.json`, outside the project.
+  Never written into code, logs, or adapters. Source was checked for API keys before this repo was published.
+- Gradio bound to `127.0.0.1` only. No `share=True`. Not reachable from the network.
+- `trust_remote_code` **removed** from tokenizer and model loading. A repo id typed
+  into the Custom box cannot execute arbitrary Python.
+- Adapters are loaded via `peft.PeftModel.from_pretrained` on user-chosen local paths.
+  Only load adapters you created — treat `data/adapters` as trusted input.
+
+---
+
+## 10. Next steps, in order
+
+1. **Verify the current app in the browser** (restart it first — `trust_remote_code`
+   change and batch sizing are newer than the running process).
+   - Train tab → Train → confirm: progress moves, loss drops, sample box fills,
+     GPU load >60%, tokens/sec non-zero, VRAM stays under ~15 GB, **RAM stays flat**.
+   - Chat tab → Load model → pick the newest adapter → send a message.
+2. **Test 3B QLoRA** (`Qwen2.5-3B-Instruct`). Expect batch 1–2, expect it to work,
+   watch RAM to confirm no spill. If it OOMs, the ladder should fall back and say so.
+3. **Build the Coach tab for real** (the main remaining feature):
+   - OpenAI-compatible client already imported in `app.py` (`_test_coach`).
+   - Loop: coach writes N questions from a book chunk → model answers twice with
+     different temperature → coach scores both → build `{prompt, chosen, rejected}`
+     rows → `trl.DPOConfig` + `DPOTrainer` (both verified present, fields
+     `beta`, `loss_type`, `max_length`, `precompute_ref_log_probs` exist).
+   - Persist scores per round so the "coach scores going up" chart has history.
+4. Add a desktop shortcut and tidy the launcher.
+5. Delete the throwaway adapters in `data/adapters` created during debugging
+   (`tiny-from-scratch---50m_*`, the `qwen2-5-1-5b-instruct_*` from 15:01–15:15)
+   once a real one is confirmed good.
+
+---
+
+## 11. Working agreement with Marcus
+
+- He is **not a coder**. Do the work; don't hand him commands to paste unless he
+  asks. Explain in plain English, one thing at a time.
+- **One sentence** explaining what went wrong, then fix it. If the same error happens
+  **3 times**, stop and tell him instead of guessing.
+- Do not claim something works without evidence. Run it and show the numbers.
+- Do not regress anything in §8.
+
+---
+
+## 12. Session log
+
+| When | What |
+|---|---|
+| 14:19 | Environment created (`uv venv --python 3.12`), torch cu128 + libs installed |
+| 14:30 | GPU gate passed: sm_120, bf16, 94.4 TFLOP/s |
+| 14:40 | Library engine built + smoke tested; Alice downloaded (161 chunks) |
+| 14:53 | Tiny model train→save→chat round trip passed |
+| 15:01 | 1.5B full round trip passed (5 steps, 2,871 tok/s) |
+| 15:02 | Gradio UI built; app launched on :7860; Library + Train tabs verified visually |
+| 15:03 | **BUG**: probe took minutes, VRAM pinned 15.9 GB → traced to sysmem fallback |
+| 15:11 | Fixed: VRAM cap, no-clear-in-except, realistic seq len, probe after LoRA, calibrated constant |
+| 15:15 | Verified: 108-step run, loss 1.236, adapter saved, sample box working |
+| 15:18 | Removed `trust_remote_code` (security) and verified loading still works |
+| 15:20 | User uploaded ~23 of his own PDFs (basketball coaching, LUNACY, textbooks). Library now 24 books / 2,939 chunks |
+| 15:21 | **CONFIRMED TRAINING LIVE IN UI**: GPU 93%, 9.7 GB VRAM, 55°C, RAM 22/47 GB (no spill) |
+
+### Known rough edges reported by the user at 15:20
+- ~~"Didn't let me upload ALL my PDFs"~~ **DIAGNOSED**: audited every PDF
+  (`tools/pdf_audit.py`) — 29 extract fine, **10 fail because they are scans with no
+  text layer**. Not a code bug; impossible to train on. `extract_pdf()` now detects
+  scans by text density (<200 chars/page) and explains it plainly instead of a vague
+  "too little text". **If OCR is ever wanted**, install Tesseract + `pytesseract` and
+  add an OCR fallback branch in `extract_pdf()`.
+- "Upload is glitchy" — **FIXED**: `upload_files` now clears the file input and
+  reports added/failed as two separate lists with per-file reasons.
+- ~~"Start Training hasn't started"~~ **FIXED**: the ~30s model-load window now shows a
+  moving spinner plus the current stage in both the progress bar and status line.
+
+### Batch-size bug found after the big run
+The 15:34 run used **batch 1 + gradient checkpointing** (3,132 steps, 35 min) even
+though the estimate said 3. Cause: stale reserved VRAM from the previous run counted
+against `set_per_process_memory_fraction`, so the cap looked tiny. **Fixed** by
+calling `_clear_vram()` at the top of `TrainJob._run()` before the cap is calculated.
+Expected effect: ~3x faster runs. **Not yet re-verified with a real run.**
