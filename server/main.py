@@ -22,10 +22,13 @@ from easydistill import config  # noqa: E402
 from easydistill.gpu import GpuMonitor  # noqa: E402
 
 WEB = ROOT / "web"
-# Telemetry is off: it needs optional OpenTelemetry pieces, and a version
-# mismatch there turns every request into a 500. This app does not send
-# telemetry anywhere.
-app = FastAPI(title="EasyDistill", telemetry=False)
+# Telemetry is off. It is built for OpenTelemetry exporters, which this app does
+# not use, and a version mismatch in those optional packages turns every request
+# into a 500. FastAPI takes a settings mapping here, not a plain False.
+app = FastAPI(
+    title="EasyDistill",
+    telemetry={"tracing": False, "metrics": False, "logs": False},
+)
 GPU = GpuMonitor()
 _JOB = None
 
