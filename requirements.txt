@@ -18,3 +18,7 @@ safetensors==0.6.2
 sentencepiece==0.2.1
 protobuf==6.33.0
 gguf==0.19.0
+# Pinned so a fresh setup matches the version verified on this machine.
+# Newer releases break FastAPI's built-in telemetry, which is why telemetry is
+# also switched off in server/main.py.
+opentelemetry-api==1.45.3

@@ -22,7 +22,10 @@ from easydistill import config  # noqa: E402
 from easydistill.gpu import GpuMonitor  # noqa: E402
 
 WEB = ROOT / "web"
-app = FastAPI(title="EasyDistill")
+# Telemetry is off: it needs optional OpenTelemetry pieces, and a version
+# mismatch there turns every request into a 500. This app does not send
+# telemetry anywhere.
+app = FastAPI(title="EasyDistill", telemetry=False)
 GPU = GpuMonitor()
 _JOB = None
 
