@@ -116,6 +116,16 @@ def plan_run(saved: dict | None, topic: str, resume: bool) -> dict:
     }
 
 
+def should_keep(before: float, after: float, margin: float = 0.01) -> bool:
+    """
+    A round is kept only if it beat the model it started from.
+
+    This used to compare against the all-time best, which starts at 0 on a fresh
+    run, so a round that made the model worse was still called "kept".
+    """
+    return float(after) > float(before) + margin
+
+
 class DistillJob:
     def __init__(self) -> None:
         self.state = DistillState()
@@ -212,8 +222,25 @@ class DistillJob:
 
     def _run(self, cfg, teacher, chunks, price_model) -> None:
         st = self.state
+        local_teacher = price_model == "local"
         try:
+            # The quiz is written by the teacher, so a local teacher must be
+            # resident before anything asks it for questions. Without this the
+            # very first call fails and a UI-started run dies immediately.
+            if teacher is not None and (cfg.topic or "").strip() and local_teacher:
+                from . import models_io
+
+                st.message = "Loading the teacher..."
+                ok, detail = models_io.load_local_teacher(getattr(teacher, "model", ""))
+                if not ok:
+                    self._fail(
+                        "The teacher could not be loaded, so no quiz or questions could be "
+                        f"written. {detail[:200]}"
+                    )
+                    return
+
             if (cfg.topic or "").strip() and teacher is not None:
+                st.message = "Writing the held-out quiz..."
                 items = evaluate.ensure_topic_test(cfg.topic.strip(), teacher)
             else:
                 items = evaluate.load_test_set()
@@ -249,7 +276,7 @@ class DistillJob:
                     st.topic = topic
                     if have < int(cfg.pairs_target) and not ledger.stopped:
                         # The teacher must be resident while it writes (§8.10).
-                        if price_model == "local":
+                        if local_teacher:
                             from . import models_io
 
                             ok, detail = models_io.load_local_teacher(getattr(teacher, "model", ""))
@@ -330,7 +357,7 @@ class DistillJob:
                 # ---- 3. train --------------------------------------
                 # Training needs the whole card, so a local teacher is unloaded
                 # first and reloaded afterwards for grading (§8.10).
-                if teacher is not None and price_model == "local":
+                if teacher is not None and local_teacher:
                     from . import models_io
 
                     st.message = f"Round {st.round}: freeing GPU memory for training"
@@ -346,7 +373,7 @@ class DistillJob:
                 # ---- 4. score the new adapter --------------------------
                 st.phase = f"Round {st.round}: scoring new model"
                 st.message = st.phase
-                if teacher is not None and price_model == "local":
+                if teacher is not None and local_teacher:
                     from . import models_io
 
                     ok, detail = models_io.load_local_teacher(getattr(teacher, "model", ""))
@@ -362,17 +389,18 @@ class DistillJob:
                 after = after_report.topic_score
                 st.general_score = after_report.general_score
 
-                kept = after > st.best_score + 0.01
+                kept = should_keep(before.topic_score, after)
                 entry = {
                     "round": st.round,
                     "score": round(after, 2),
-                    "before": round(st.last_score, 2),
+                    "before": round(before.topic_score, 2),
                     "best": round(max(st.best_score, after if kept else st.best_score), 2),
                     "adapter": adapter,
                     "kept": kept,
                     "spent_usd": round(st.spent_usd, 3),
                     "pairs": st.pairs_made,
                     "general_score": round(st.general_score, 2),
+                    "before_general": round(before.general_score, 2),
                     "when": time.strftime("%H:%M:%S"),
                 }
                 st.history.append(entry)
@@ -380,21 +408,58 @@ class DistillJob:
 
                 st.completed_rounds = st.round
                 if kept:
+                    # Compare against the model this round actually started from.
+                    # The old check compared with 0 on a fresh run, so a round that
+                    # made the model worse was still "kept".
                     st.best_score = after
                     st.best_adapter = adapter
                     st.kept_rounds += 1
                     st.message = (
-                        f"Round {st.round} kept: {st.last_score:.1f} -> {after:.1f}"
+                        f"Round {st.round} kept: {before.topic_score:.1f} -> {after:.1f}"
                     )
                 else:
                     # Rolling back means not using this adapter for future rounds.
-                    # The files stay on disk so nothing is lost, but the best
-                    # score is unchanged so the next round must beat it.
+                    # The files stay on disk so nothing is lost, and the next round
+                    # starts from the last adapter that actually scored best.
                     st.message = (
                         f"Round {st.round} discarded: {after:.1f} did not beat "
-                        f"{st.best_score:.1f}. Reverted to the previous best."
+                        f"{before.topic_score:.1f}. Reverted to the previous best."
                     )
+                # Side-by-side answers need the card back from the teacher.
+                if teacher is not None and local_teacher:
+                    from . import models_io
+
+                    models_io.free_teacher_gpu(getattr(teacher, "base_url", ""))
+                    model._clear_vram()
                 st.before_vs_after = self._compare(items, cfg.base_model, adapter)
+                if cfg.use_preferences:
+                    st.message = f"Round {st.round}: building preference pairs"
+                    pref_adapter = self._preferences(cfg, teacher, local_teacher, adapter)
+                    if pref_adapter:
+                        st.message = f"Round {st.round}: scoring the preference model"
+                        pref_report = self._score(
+                            spec_label=cfg.base_model,
+                            items=items,
+                            teacher=teacher,
+                            adapter=pref_adapter,
+                        )
+                        if should_keep(max(after, before.topic_score), pref_report.topic_score):
+                            st.best_score = pref_report.topic_score
+                            st.best_adapter = pref_adapter
+                            st.general_score = pref_report.general_score
+                            st.message = (
+                                f"Round {st.round}: preference training improved it "
+                                f"{after:.1f} -> {pref_report.topic_score:.1f}"
+                            )
+                        else:
+                            st.message = (
+                                f"Round {st.round}: preference training did not improve it "
+                                f"({pref_report.topic_score:.1f} vs {after:.1f}), so it was discarded"
+                            )
+                        if local_teacher:
+                            from . import models_io
+
+                            models_io.load_local_teacher(getattr(teacher, "model", ""))
                 self._save()
 
             st.phase = "Finished."
@@ -462,6 +527,84 @@ class DistillJob:
             time.sleep(3)
 
         return job.state.adapter_path or None
+
+    def _preferences(self, cfg: RoundConfig, teacher, local_teacher: bool, adapter: str) -> str:
+        """
+        Sample answers, rank them, train DPO. Returns a new adapter path or "".
+
+        The student and the teacher never share the card: sampling happens first,
+        then the student is gone before any ranking call (§8.10).
+        """
+        import json as _json
+
+        from . import preferences
+
+        topic = (cfg.topic or "").strip()
+        if not topic:
+            return ""
+        questions = [p.question for p in data_gen.load_topic_pairs(topic)][:40]
+        if len(questions) < 5:
+            return ""
+
+        spec = model.resolve_spec(cfg.base_model)
+        sample_path = preferences.pref_dir(topic) / "distill_samples.jsonl"
+        answers: dict[str, list[str]] = {}
+        if sample_path.exists():
+            for line in sample_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    try:
+                        row = _json.loads(line)
+                        answers[row["question"]] = row["answers"]
+                    except Exception:
+                        continue
+
+        todo = [q for q in questions if len(answers.get(q, [])) < 2]
+        if todo:
+            use_qlora = spec.use_qlora or model.free_vram_gb() < 8.0
+            model.CHAT.load(spec, adapter, qlora=use_qlora)
+            try:
+                with sample_path.open("a", encoding="utf-8") as handle:
+                    for question in todo:
+                        two = [
+                            model.CHAT.reply(question, [], max_new_tokens=90),
+                            model.CHAT.reply(question, [], max_new_tokens=90),
+                        ]
+                        answers[question] = two
+                        handle.write(_json.dumps({"question": question, "answers": two}, ensure_ascii=False) + "\n")
+                        handle.flush()
+            finally:
+                model.CHAT.unload()
+                model._clear_vram()
+
+        # Student is unloaded; bring the teacher back to rank.
+        if local_teacher:
+            from . import models_io
+
+            ok, _detail = models_io.load_local_teacher(getattr(teacher, "model", ""))
+            if not ok:
+                return ""
+
+        made = 0
+        for question in questions:
+            pair_answers = answers.get(question, [])
+            if len(pair_answers) < 2:
+                continue
+            pair = preferences.rank_pair(teacher, question, pair_answers[0], pair_answers[1])
+            if pair:
+                preferences.append_pair(topic, pair)
+                made += 1
+        if made == 0:
+            return ""
+
+        if local_teacher:
+            from . import models_io
+
+            models_io.free_teacher_gpu(getattr(teacher, "base_url", ""))
+            model._clear_vram()
+
+        from . import dpo
+
+        return dpo.train_pairs(topic, spec, cfg, log=lambda m: setattr(self.state, "message", m))
 
     def _compare(self, items, spec_label: str, adapter: str) -> list[dict]:
         """Side-by-side answers for the first few items, before vs after."""

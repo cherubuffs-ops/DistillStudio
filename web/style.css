@@ -96,3 +96,7 @@ dialog {
 
 .answer { background: var(--card); border-radius: 16px; padding: 16px; margin-top: 12px; }
 .answer h2 { margin: 0 0 8px; font-size: 18px; }
+.answer .pair { margin-top: 10px; }
+.answer .label { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; }
+label.check { display: flex; align-items: center; gap: 10px; }
+label.check input { width: auto; margin: 0; }

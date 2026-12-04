@@ -50,6 +50,7 @@ class RunRequest(BaseModel):
     api_key: str = ""
     cap_usd: float = 2.0
     pairs: int = 200
+    preferences: bool = False
 
 
 def _public_settings() -> dict:
@@ -93,11 +94,19 @@ def test_teacher(body: RunRequest) -> dict:
 
     try:
         teacher = Teacher(body.teacher_url, body.teacher_model, body.api_key)
+        note = ""
         if not body.teacher_model:
             found = teacher.list_models()
             if not found:
-                return {"ok": False, "message": "The teacher did not list any models."}
+                return {
+                    "ok": False,
+                    "message": (
+                        "The teacher answered but listed no models. In LM Studio, load a "
+                        "model and start the local server, then try again."
+                    ),
+                }
             teacher = Teacher(body.teacher_url, found[0], body.api_key)
+            note = f" Using {found[0]}."
         content, finish = teacher.ask("Reply with the single word: ready", max_tokens=20, temperature=0)
         config.save_settings(
             {
@@ -106,9 +115,19 @@ def test_teacher(body: RunRequest) -> dict:
                 "coach_api_key": body.api_key,
             }
         )
-        return {"ok": True, "message": f"Connected to {teacher.model}. It said: {content[:40]} ({finish})"}
+        return {
+            "ok": True,
+            "model": teacher.model,
+            "message": f"Connected to {teacher.model}. It said: {content[:40]} ({finish}).{note}",
+        }
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "message": str(exc)[:300]}
+        return {
+            "ok": False,
+            "message": (
+                f"Could not reach the teacher: {str(exc)[:200]}. "
+                "For LM Studio, start the local server on port 1234 and load a model."
+            ),
+        }
 
 
 @app.post("/api/runs")
@@ -116,6 +135,11 @@ def start_run(body: RunRequest) -> dict:
     topic = body.topic.strip()
     if not topic:
         return {"ok": False, "message": "Type a topic first."}
+    if len(topic) < 3:
+        return {
+            "ok": False,
+            "message": f"“{topic}” is too short. Type something like 'medieval history'.",
+        }
     if body.student not in config.MODELS:
         return {"ok": False, "message": "Pick a student model from the list."}
     if body.cap_usd < 0:
@@ -139,6 +163,7 @@ def start_run(body: RunRequest) -> dict:
             pairs_target=int(body.pairs),
             base_model=body.student,
             spend_cap_usd=float(body.cap_usd),
+            use_preferences=bool(body.preferences),
         )
         job.start(cfg, teacher, [], teacher.model)
     except Exception as exc:  # noqa: BLE001
@@ -168,10 +193,17 @@ def current_run() -> dict:
     if job is None:
         return {"run": None}
     state = job.state
+    last = state.history[-1] if state.history else {}
+    if state.running:
+        status = "running"
+    elif state.stopped_reason or (not state.complete and not state.history):
+        status = "failed"
+    else:
+        status = "done"
     return {
         "run": {
             "topic": state.topic,
-            "status": "running" if state.running else "idle",
+            "status": status,
             "message": state.message,
             "round": state.round,
             "rounds": state.total_rounds,
@@ -179,6 +211,11 @@ def current_run() -> dict:
             "pairs": state.pairs_made,
             "score": state.best_score,
             "general_score": state.general_score,
+            "before": last.get("before", 0.0),
+            "after": last.get("score", 0.0),
+            "adapter": state.best_adapter,
+            "answers": state.before_vs_after[:6],
+            "error": state.stopped_reason[:400],
         }
     }
 

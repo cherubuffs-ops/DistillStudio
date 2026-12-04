@@ -221,18 +221,55 @@ def free_teacher_gpu(base_url: str) -> tuple[bool, str]:
     return code == 0, output[-300:]
 
 
+def loaded_local_models() -> list[str]:
+    """Names LM Studio currently has resident. Empty list means nothing is loaded."""
+    lms = shutil.which("lms") or find_tool("lms.exe")
+    if not lms:
+        return []
+    code, output = _run([lms, "ps"], timeout=120)
+    if code != 0:
+        return []
+    if "no models" in output.lower():
+        return []
+    names: list[str] = []
+    for line in output.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        lower = text.lower()
+        if lower.startswith(("id ", "identifier", "no models")):
+            continue
+        token = text.split()[0]
+        # A real identifier contains a slash (owner/model) or a colon (tag).
+        if "/" in token or ":" in token:
+            names.append(token)
+    return names
+
+
 def load_local_teacher(model_name: str) -> tuple[bool, str]:
     """
-    Load a local LM Studio model for writing and grading.
+    Make sure the local teacher is resident, without stacking a second copy.
 
-    Deliberately not `--gpu max`: with the whole card reserved, the model has no
-    room left for its own context and long generations stall against the limit.
-    Measured on a 16 GB card: 0.78 uses 7.9 GB and finishes a 962-token reply in
-    21.6 s. The student gets the remaining room when the teacher is unloaded.
+    Loading again while a model is already resident leaves several llama-server
+    processes competing for the same card, which pins VRAM and makes every call
+    crawl. Measured symptom: four servers, 14.7 of 15.9 GB used, a quiz request
+    that never finished.
+
+    Deliberately not `--gpu max`: with the whole card reserved the model has no
+    room for its own context. 0.78 uses 7.9 GB and finishes a 962-token reply
+    in 21.6 s.
     """
     lms = shutil.which("lms") or find_tool("lms.exe")
     if not lms:
         return False, "LM Studio's lms command was not found."
+
+    resident = loaded_local_models()
+    if resident:
+        if model_name and any(model_name.split(":")[0] in name for name in resident):
+            return True, f"{model_name} is already loaded."
+        # Something else is loaded. Free the card rather than adding to it.
+        _run([lms, "unload", "--all"], timeout=180)
+
     code, output = _run(
         [lms, "load", model_name, "--gpu", "0.78", "--context-length", "8192", "-y"],
         timeout=600,

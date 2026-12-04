@@ -17,6 +17,19 @@ if not exist ".venv\Scripts\python.exe" (
 
 set "PORT=7861"
 
+REM Refuse to start if something already answers on this port. Otherwise the
+REM browser would show an older copy of the app while this window quietly fails.
+powershell -NoProfile -Command "try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:%PORT%/api/gpu' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { exit 3 } } catch { exit 0 }"
+if errorlevel 3 (
+    echo.
+    echo  EasyDistill is already running at http://127.0.0.1:%PORT%
+    echo  Opening it now. If you changed the code, close the other window first.
+    echo.
+    start "" "http://127.0.0.1:%PORT%/"
+    timeout /t 3 >nul
+    exit /b 0
+)
+
 echo.
 echo  Starting EasyDistill...
 echo  The app opens at http://127.0.0.1:%PORT%

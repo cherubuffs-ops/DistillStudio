@@ -136,6 +136,12 @@ def main() -> int:
         check("training load skips the test question", question_key(question) not in keys, str(keys))
         check("other questions remain", any("guild" in p.question.lower() for p in loaded))
 
+    print("\n=== Keep or discard ===")
+    check("worse is discarded", distill.should_keep(71.43, 59.52) is False)
+    check("better is kept", distill.should_keep(59.67, 65.33) is True)
+    check("equal is discarded", distill.should_keep(60.0, 60.0) is False)
+    check("first run cannot be kept by default", distill.should_keep(0.0, 0.0) is False)
+
     print()
     if failures:
         print(f"{failures} check(s) failed.")

@@ -21,6 +21,7 @@
       <p class="step">1 of 4</p>
       <h1>What should it learn overnight?</h1>
       <input id="topic" type="text" placeholder="medieval history, Python, algebra" autofocus />
+      <p id="topic-help" class="quiet"></p>
       <button id="to-models" class="primary" type="button">Next</button>
     </section>
 
@@ -38,6 +39,10 @@
       </label>
       <label>API key, only for a cloud teacher
         <input id="api-key" type="password" placeholder="Stored on this PC, outside the project" />
+      </label>
+      <label class="check">
+        <input id="preferences" type="checkbox" />
+        Add preference rounds (slower, optional)
       </label>
       <p id="teacher-msg" class="quiet"></p>
       <div class="row">
@@ -82,11 +87,14 @@
     <section id="screen-results" class="screen" hidden>
       <p class="step">Morning</p>
       <h1>Before and after</h1>
+      <p id="results-topic" class="quiet"></p>
       <div class="scores">
         <div><span>Before</span><strong id="score-before">—</strong></div>
         <div><span>After</span><strong id="score-after">—</strong></div>
         <div><span>General</span><strong id="score-general">—</strong></div>
       </div>
+      <p id="results-msg"></p>
+      <div id="answers"></div>
       <h2>Take it into Ollama or LM Studio</h2>
       <label>Saved model
         <select id="adapter"></select>

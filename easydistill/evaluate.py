@@ -438,10 +438,18 @@ def ensure_topic_test(
     Create the held-out quiz once. Later calls return the same file.
 
     Questions that already exist as training pairs are dropped, so the quiz
-    cannot leak into training.
+    cannot leak into training. Retries once with a smaller request, because a
+    single truncated reply should not end an overnight run.
     """
-    from .curriculum import question_key
-    from .data_gen import load_topic_pairs
+    from .curriculum import TOPIC_SYSTEM, question_key
+    from .data_gen import _extract_json, load_topic_pairs
+
+    topic = (topic or "").strip()
+    if len(topic) < 3:
+        raise ValueError(
+            f"“{topic}” is too short to be a topic. Type something like "
+            "'medieval history' or 'Python coding'."
+        )
 
     existing = load_topic_test(topic)
     if any(item.group == "topic" for item in existing):
@@ -449,54 +457,66 @@ def ensure_topic_test(
 
     training_keys = {question_key(pair.question) for pair in load_topic_pairs(topic)}
     avoid = "\n".join(f"- {pair.question}" for pair in load_topic_pairs(topic)[:30]) or "- (none yet)"
-    prompt = (
-        HELD_OUT_PROMPT.replace("{topic}", topic.strip())
-        .replace("{avoid}", avoid)
-        .replace("{n_open}", str(n_open))
-        .replace("{n_short}", str(n_short))
-        .replace("{{", "{")
-        .replace("}}", "}")
-    )
-    from .curriculum import TOPIC_SYSTEM
-
-    content, finish = teacher.ask(prompt, max_tokens=1800, temperature=0.4, system=TOPIC_SYSTEM)
-    from .data_gen import _extract_json
-
-    data = None if (not content or finish == "length") else _extract_json(content)
     items: list[TestItem] = []
     seen: set[str] = set()
 
-    def _add(raw: dict, kind: str, method: str) -> None:
-        question = str(raw.get("q") or raw.get("question") or "").strip()
-        answer = str(raw.get("a") or raw.get("answer") or "").strip()
-        key = question_key(question)
-        if len(question) < 12 or len(answer) < 1 or not key or key in seen or key in training_keys:
-            return
-        if not question.endswith("?"):
-            return
-        seen.add(key)
-        items.append(
-            TestItem(
-                kind=kind,
-                group="topic",
-                method=method,
-                question=question,
-                answer=answer,
-                reasoning=str(raw.get("reasoning") or ""),
-                id=f"{kind}-{len(items)}",
-            )
+    for attempt, (want_open, want_short) in enumerate(
+        ((n_open, n_short), (max(2, n_open // 2), max(2, n_short // 2)))
+    ):
+        prompt = (
+            HELD_OUT_PROMPT.replace("{topic}", topic)
+            .replace("{avoid}", avoid)
+            .replace("{n_open}", str(want_open))
+            .replace("{n_short}", str(want_short))
+            .replace("{{", "{")
+            .replace("}}", "}")
         )
+        try:
+            content, finish = teacher.ask(
+                prompt, max_tokens=1800, temperature=0.4, system=TOPIC_SYSTEM
+            )
+        except Exception:
+            if attempt == 0:
+                continue
+            raise
+        data = None if (not content or finish == "length") else _extract_json(content)
+        if not isinstance(data, dict):
+            continue
 
-    if isinstance(data, dict):
+        def _add(raw: dict, kind: str, method: str) -> None:
+            question = str(raw.get("q") or raw.get("question") or "").strip()
+            answer = str(raw.get("a") or raw.get("answer") or "").strip()
+            key = question_key(question)
+            if len(question) < 12 or len(answer) < 1 or not key or key in seen or key in training_keys:
+                return
+            if not question.endswith("?"):
+                return
+            seen.add(key)
+            items.append(
+                TestItem(
+                    kind=kind,
+                    group="topic",
+                    method=method,
+                    question=question,
+                    answer=answer,
+                    reasoning=str(raw.get("reasoning") or ""),
+                    id=f"{kind}-{len(items)}",
+                )
+            )
+
         for raw in data.get("open") or []:
             if isinstance(raw, dict):
                 _add(raw, "open", "judge")
         for raw in data.get("short") or []:
             if isinstance(raw, dict):
                 _add(raw, "short", "exact")
+        if len(items) >= 4:
+            break
+
     if not items:
         raise RuntimeError(
-            f"The teacher did not return a usable held-out quiz for {topic}."
+            f"The teacher did not return a usable held-out quiz for {topic}. "
+            "Check the teacher connects and try a more specific topic."
         )
     items.extend(GENERAL_SLICE)
     save_topic_test(topic, items)
