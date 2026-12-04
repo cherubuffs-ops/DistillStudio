@@ -22,3 +22,5 @@ gguf==0.19.0
 # Newer releases break FastAPI's built-in telemetry, which is why telemetry is
 # also switched off in server/main.py.
 opentelemetry-api==1.45.3
+# Used directly by the Gradio screens (loss and score charts).
+pandas==2.3.3

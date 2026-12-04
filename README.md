@@ -1,25 +1,87 @@
+<p align="center">
+  <img src="web/screenshot.png" alt="EasyDistill start screen" width="720">
+</p>
+
 # EasyDistill
 
-One-click Windows app that lets a smart AI teach your small local model overnight on your gaming PC. Pick a topic, paste an API key (or use a local model), set a $ cap, and wake up to a before/after score. LoRA fine-tuning on your NVIDIA GPU, with Ollama and LM Studio import/export. Built with Cursor.
+**Overnight topic distillation for normies, with a before/after score.**
 
-## Run it
+Pick a topic. Pick a small model to keep on your PC. Pick a teacher, set a dollar
+cap, click Start, and go to bed. In the morning you get a score from before the run
+and a score after it, side-by-side answers, and a model file you can load in Ollama
+or LM Studio.
 
-Double-click `EasyDistill.bat` in this folder. The window that opens is the app, and the browser goes to `http://127.0.0.1:7860`. That address is only on this PC.
+Most fine-tuning tools assume you know what a LoRA rank is. EasyDistill assumes you
+don't, and it refuses to tell you a model improved unless a fixed quiz proves it.
 
-The launcher expects a `.venv` folder with Python 3.12. Python packages are listed in `requirements.txt`. PyTorch with CUDA is installed separately from that list. `HANDOFF.md` records the versions that were actually verified on a working machine.
+## Install, in three steps
 
-## What is in this repo
+1. Install **git** if you don't have it, then download this folder (or
+   `git clone` it).
+2. Double-click **`setup.bat`**. It installs everything into the folder, including
+   a private Python and the CUDA build of PyTorch. The first time takes about
+   6 minutes on a good connection. Re-running it later is safe and fast.
+3. Double-click **`EasyDistill.bat`**. Your browser opens the app at
+   `http://127.0.0.1:7861`.
 
-The code here is the local trainer:
+Nothing is sent to any server. The address above only exists on your machine.
 
-- Import PDF, TXT, and EPUB files, or download public-domain books.
-- Fine-tune a small model on your NVIDIA GPU (the default is Qwen2.5-1.5B with LoRA).
-- Chat with a saved adapter.
-- Keep the coach API key in `%LOCALAPPDATA%\EasyDistill\settings.json`, outside this folder.
+## What you need
 
-Your books, extracted text, training sets, model weights, checkpoints, virtual environments, and logs are not source code. `.gitignore` excludes them, so they stay on your machine.
+| | |
+|---|---|
+| GPU | NVIDIA with **16 GB** or more. RTX 40- or 50-series. CUDA 12.8+ |
+| RAM | 32 GB recommended, 48 GB comfortable |
+| Disk | ~10 GB for the app, PyTorch, and one small model |
+| Teacher | A local model in **LM Studio** or **Ollama** (free), or a cloud API key |
 
-A dollar spending cap, and import/export for Ollama and LM Studio, are part of the product direction. They are not finished in this tree. `HANDOFF.md` is the build log: what works, what does not, and what not to undo.
+A 3B model is the sweet spot. This project measured Qwen2.5-3B at **14.2 GB** peak
+VRAM, and 1.5B at well under half that.
+
+## How the before/after score works
+
+This is the part that makes the app worth using:
+
+1. Before training, the teacher writes a quiz on your topic: open questions plus
+   short-answer questions. The quiz is saved separately.
+2. Any question that appears in the quiz is removed from the training data by
+   question text, so the model cannot memorise the answers.
+3. The student answers the quiz. Open answers are graded by the teacher on
+   correctness, reasoning, and clarity, each 0–10. Short answers are checked
+   exactly.
+4. A few general questions (arithmetic, a simple instruction) are scored separately
+   so you can see if the model got worse at being an assistant.
+5. After training, the same quiz is asked again. A round is only kept if the topic
+   score actually went up. Otherwise the checkpoint is discarded.
+
+The same answers graded twice on this machine scored **68.33** and **68.33**.
+
+## The overnight run
+
+1. The teacher writes a topic outline, then questions with step-by-step reasoning.
+   You don't need any books: a topic is enough.
+2. Training mixes about 30% general instruction data (Dolly-15k) with your topic
+   data, so the model keeps its assistant manners.
+3. Optional preference rounds: the student answers each question twice, the teacher
+   picks the better answer, and those pairs train a DPO pass.
+4. Later rounds continue from the best model so far.
+5. The winner can be exported to GGUF with one click and imported into LM Studio
+   (or registered with Ollama using the generated `Modelfile`).
+
+## Your data stays yours
+
+- Books, extracted text, questions, adapters, checkpoints, and exports live in
+  `data/` and are git-ignored.
+- API keys live in `%LOCALAPPDATA%\EasyDistill\settings.json`, outside the project.
+  They are never written into code, logs, or adapters.
+- The web server listens on `127.0.0.1` only. There is no sharing mode.
+- No model can run arbitrary code: `trust_remote_code` is off.
+
+## The old screens
+
+The Gradio interface is still there while the new screens reach parity. Run
+`.venv\Scripts\python.exe app.py` and open `http://127.0.0.1:7860` if you want it.
+`HANDOFF.md` is the build log and the record of what has actually been verified.
 
 ## License
 
