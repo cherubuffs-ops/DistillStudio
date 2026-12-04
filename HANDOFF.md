@@ -253,7 +253,8 @@ must be phased: generate with the teacher -> free VRAM -> train the student.
 
 Work is on branch `distill-v2`. `main` stays at the book-era app (`b21da03`).
 
-1. **Milestone 6 — GGUF export** for Ollama or LM Studio, then the new web UI, `setup.bat`, and one full overnight run.
+1. **Milestone 6 — GGUF export** for Ollama or LM Studio, then `setup.bat`, and one full overnight run.
+   The new local UI is up at `http://127.0.0.1:7861` (`uvicorn server.main:app --host 127.0.0.1 --port 7861`). Gradio on port 7860 is still there.
    Do not delete Gradio, the library, or adapters until Marcus says so.
 
 Throwaway adapters in `data/adapters` are still on disk. Do not delete them unless
@@ -295,6 +296,7 @@ Marcus asks.
 | 2026-12-04 13:45 | **M3.** Spend uses `usage.prompt_tokens` and `usage.completion_tokens`. The cap is checked before the call is sent. `budget_test.py`: a metered fake teacher stopped at **$0.0040** before a call that would pass a **$0.05** cap (1 call, not the whole quiz). Live local teacher on photosynthesis: preflight **$0.0000**, actual **$0.0000** from **430** prompt tokens and **623** completion tokens. Prices are editable in the settings file under `price_table`. Local models stay $0. |
 | 2026-12-04 13:55 | **M4.** 120 questions sampled twice on Qwen2.5-1.5B 4-bit, then the teacher ranked them with the student unloaded. **100** preference pairs. DPO ran **6** steps in **3.67 s**, train loss **0.702**. Before topic **73.33** / general **100**. After topic **73.33** / general **100**. The adapter was **not kept**, because the score did not go up. The Distill screen has an optional preference switch, off by default. |
 | 2026-12-04 14:20 | **M5.** Unsloth was not installed: a dry run would replace torch 2.9.1+cu128 with a plain torch 2.14.1 wheel. Kept the current TRL/PEFT path. Qwen2.5-3B QLoRA: **29 steps in 14.8 s**, loss **3.84 → 1.50** (average train loss **1.989**). Peak VRAM **14.2 GB**. RAM **22.2 → 26.1 GB** of 47 GB, no spill. Adapter `qwen2-5-3b-instruct_20261204_142027`. The check script first printed FAIL because it treated a blank NaN loss as the starting point; the trainer log is the real result. |
+| 2026-12-04 14:35 | **New UI, first slice.** `http://127.0.0.1:7861` serves the topic → student/teacher → cap → Start screens. Page returned 200 with the topic heading. GPU endpoint reported the RTX 5070 Ti. An empty topic is refused. Start calls the real distill job. Gradio is unchanged. GGUF export is not done. |
 
 ### Known rough edges reported by the user at 15:20
 - ~~"Didn't let me upload ALL my PDFs"~~ **DIAGNOSED**: audited every PDF

@@ -1,0 +1,203 @@
+"""
+Local web server for EasyDistill.
+
+Bound to 127.0.0.1 only. The Gradio app stays available with --gradio.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from easydistill import config  # noqa: E402
+from easydistill.gpu import GpuMonitor  # noqa: E402
+
+WEB = ROOT / "web"
+app = FastAPI(title="EasyDistill")
+GPU = GpuMonitor()
+_JOB = None
+
+
+def _job():
+    global _JOB
+    if _JOB is None:
+        from easydistill.distill import DistillJob
+
+        _JOB = DistillJob()
+    return _JOB
+
+
+class RunRequest(BaseModel):
+    topic: str
+    student: str
+    teacher_url: str = "http://127.0.0.1:1234/v1"
+    teacher_model: str = ""
+    api_key: str = ""
+    cap_usd: float = 2.0
+    pairs: int = 200
+
+
+def _public_settings() -> dict:
+    saved = config.load_settings()
+    return {
+        "teacher_url": saved.get("coach_base_url") or "http://127.0.0.1:1234/v1",
+        "teacher_model": saved.get("coach_model") or "",
+        "has_key": bool(saved.get("coach_api_key")),
+        "student": saved.get("last_model") or "Qwen2.5-1.5B-Instruct",
+        "students": [name for name in config.MODELS if name != "Custom Hugging Face model"],
+        "price_table": saved.get("price_table") or config.DEFAULT_SETTINGS["price_table"],
+    }
+
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(WEB / "index.html")
+
+
+@app.get("/api/settings")
+def settings() -> dict:
+    return _public_settings()
+
+
+@app.get("/api/gpu")
+def gpu() -> dict:
+    sample = GPU.sample()
+    return {
+        "name": sample.name,
+        "load": round(sample.util_pct, 0),
+        "vram_used": round(sample.vram_used_gb, 2),
+        "vram_total": round(sample.vram_total_gb, 2),
+        "temp": round(sample.temp_c, 0),
+        "power": round(sample.power_w, 0),
+    }
+
+
+@app.post("/api/teacher/test")
+def test_teacher(body: RunRequest) -> dict:
+    from easydistill.data_gen import Teacher
+
+    try:
+        teacher = Teacher(body.teacher_url, body.teacher_model, body.api_key)
+        if not body.teacher_model:
+            found = teacher.list_models()
+            if not found:
+                return {"ok": False, "message": "The teacher did not list any models."}
+            teacher = Teacher(body.teacher_url, found[0], body.api_key)
+        content, finish = teacher.ask("Reply with the single word: ready", max_tokens=20, temperature=0)
+        config.save_settings(
+            {
+                "coach_base_url": body.teacher_url,
+                "coach_model": teacher.model,
+                "coach_api_key": body.api_key,
+            }
+        )
+        return {"ok": True, "message": f"Connected to {teacher.model}. It said: {content[:40]} ({finish})"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "message": str(exc)[:300]}
+
+
+@app.post("/api/runs")
+def start_run(body: RunRequest) -> dict:
+    topic = body.topic.strip()
+    if not topic:
+        return {"ok": False, "message": "Type a topic first."}
+    if body.student not in config.MODELS:
+        return {"ok": False, "message": "Pick a student model from the list."}
+    if body.cap_usd < 0:
+        return {"ok": False, "message": "The dollar cap cannot be negative."}
+    job = _job()
+    if job.running:
+        return {"ok": False, "message": "A run is already going."}
+    try:
+        from easydistill.data_gen import Teacher
+        from easydistill.distill import RoundConfig
+
+        teacher = Teacher(body.teacher_url, body.teacher_model, body.api_key)
+        if not body.teacher_model.strip():
+            found = teacher.list_models()
+            if not found:
+                return {"ok": False, "message": "The teacher did not list any models. Open LM Studio or name a cloud model."}
+            teacher = Teacher(body.teacher_url, found[0], body.api_key)
+        cfg = RoundConfig(
+            topic=topic,
+            rounds=1,
+            pairs_target=int(body.pairs),
+            base_model=body.student,
+            spend_cap_usd=float(body.cap_usd),
+        )
+        job.start(cfg, teacher, [], teacher.model)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "message": str(exc)[:300]}
+    run = {
+        "topic": topic,
+        "student": body.student,
+        "cap_usd": body.cap_usd,
+        "status": "running",
+        "message": job.state.message,
+    }
+    config.save_settings(
+        {
+            "last_model": body.student,
+            "coach_base_url": body.teacher_url,
+            "coach_model": teacher.model,
+        }
+    )
+    if body.api_key:
+        config.save_settings({"coach_api_key": body.api_key})
+    return {"ok": True, "run": run}
+
+
+@app.get("/api/runs/current")
+def current_run() -> dict:
+    job = _JOB
+    if job is None:
+        return {"run": None}
+    state = job.state
+    return {
+        "run": {
+            "topic": state.topic,
+            "status": "running" if state.running else "idle",
+            "message": state.message,
+            "round": state.round,
+            "rounds": state.total_rounds,
+            "spent_usd": round(state.spent_usd, 4),
+            "pairs": state.pairs_made,
+            "score": state.best_score,
+            "general_score": state.general_score,
+        }
+    }
+
+
+@app.get("/api/events")
+def events() -> StreamingResponse:
+    def stream():
+        import time
+
+        while True:
+            sample = GPU.sample()
+            payload = {
+                "gpu": {
+                    "load": round(sample.util_pct, 0),
+                    "vram_used": round(sample.vram_used_gb, 2),
+                    "vram_total": round(sample.vram_total_gb, 2),
+                    "temp": round(sample.temp_c, 0),
+                }
+            }
+            current = current_run()
+            payload["run"] = current.get("run")
+            yield f"data: {json.dumps(payload)}\n\n"
+            time.sleep(1)
+
+    return StreamingResponse(stream(), media_type="text/event-stream")
+
+
+app.mount("/static", StaticFiles(directory=WEB), name="static")

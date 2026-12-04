@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EasyDistill</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <div>
+      <strong>EasyDistill</strong>
+      <span class="quiet">Overnight topic distillation</span>
+    </div>
+    <div class="hud" id="hud">GPU …</div>
+    <button id="gear" class="ghost" type="button" aria-label="Settings">Settings</button>
+  </header>
+
+  <main>
+    <section id="screen-topic" class="screen">
+      <p class="step">1 of 4</p>
+      <h1>What should it learn overnight?</h1>
+      <input id="topic" type="text" placeholder="medieval history, Python, algebra" autofocus />
+      <button id="to-models" class="primary" type="button">Next</button>
+    </section>
+
+    <section id="screen-models" class="screen" hidden>
+      <p class="step">2 of 4</p>
+      <h1>Pick the student and the teacher</h1>
+      <label>Student model
+        <select id="student"></select>
+      </label>
+      <label>Teacher address
+        <input id="teacher-url" type="text" value="http://127.0.0.1:1234/v1" />
+      </label>
+      <label>Teacher model name
+        <input id="teacher-model" type="text" placeholder="Leave blank to use whatever LM Studio has loaded" />
+      </label>
+      <label>API key, only for a cloud teacher
+        <input id="api-key" type="password" placeholder="Stored on this PC, outside the project" />
+      </label>
+      <p id="teacher-msg" class="quiet"></p>
+      <div class="row">
+        <button id="back-topic" class="ghost" type="button">Back</button>
+        <button id="test-teacher" class="ghost" type="button">Test teacher</button>
+        <button id="to-cap" class="primary" type="button">Next</button>
+      </div>
+    </section>
+
+    <section id="screen-cap" class="screen" hidden>
+      <p class="step">3 of 4</p>
+      <h1>Set a spending cap</h1>
+      <p class="quiet">A local teacher in LM Studio or Ollama costs $0. The run stops before the next call would pass this amount.</p>
+      <label>Cap in dollars
+        <input id="cap" type="number" min="0" step="0.5" value="2" />
+      </label>
+      <p id="estimate" class="quiet"></p>
+      <div class="row">
+        <button id="back-models" class="ghost" type="button">Back</button>
+        <button id="to-start" class="primary" type="button">Next</button>
+      </div>
+    </section>
+
+    <section id="screen-start" class="screen" hidden>
+      <p class="step">4 of 4</p>
+      <h1>Start the overnight run</h1>
+      <p id="summary"></p>
+      <div class="row">
+        <button id="back-cap" class="ghost" type="button">Back</button>
+        <button id="start" class="primary" type="button">Start overnight run</button>
+      </div>
+      <p id="start-msg" class="quiet"></p>
+    </section>
+
+    <section id="screen-progress" class="screen" hidden>
+      <p class="step">Running</p>
+      <h1 id="progress-title">Working overnight</h1>
+      <p id="progress-msg">Starting…</p>
+      <div class="meter"><span id="meter"></span></div>
+    </section>
+
+    <section id="screen-results" class="screen" hidden>
+      <p class="step">Morning</p>
+      <h1>Before and after</h1>
+      <div class="scores">
+        <div><span>Before</span><strong id="score-before">—</strong></div>
+        <div><span>After</span><strong id="score-after">—</strong></div>
+        <div><span>General</span><strong id="score-general">—</strong></div>
+      </div>
+      <div id="answers"></div>
+    </section>
+  </main>
+
+  <dialog id="settings">
+    <form method="dialog">
+      <h2>Settings</h2>
+      <p class="quiet">API keys stay in your Windows user folder. This server only listens on this computer.</p>
+      <button value="close" class="primary" type="submit">Close</button>
+    </form>
+  </dialog>
+  <script src="/static/app.js"></script>
+</body>
+</html>
