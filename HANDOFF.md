@@ -24,7 +24,7 @@ for him, do not hand him commands to run unless he asks for them).
 | Topic-only Q&A with reasoning, no books required | **WORKS** (203 pairs, 0 bad replies; see §12) |
 | Drag & drop PDF / TXT / EPUB into a Library panel | **WORKS** (optional reference; not required to distill) |
 | Download public-domain books by title (Project Gutenberg) | **WORKS** (via mirror, see §7) |
-| Model picker: Qwen2.5-1.5B (default), Qwen2.5-3B, Custom HF, Tiny ~50M | **WORKS** (3B + Custom untested, see §6) |
+| Model picker: Qwen2.5-1.5B (default), Qwen2.5-3B, Custom HF, Tiny ~50M | **WORKS** (3B QLoRA verified, see §12; Custom still untested) |
 | QLoRA 4-bit for ≥3B | **CODED, UNTESTED** |
 | Train button, live loss graph, progress bar, sample box | **WORKS** |
 | Coach tab: coach asks, model answers twice, DPO training | **UI SHELL ONLY — NOT WIRED** |
@@ -142,8 +142,8 @@ EasyDistill/
 1. **Coach tab is a UI shell.** Settings save, "Test connection" works, but the DPO
    loop is **not implemented**. It stays until milestone 4 folds it into Distill.
    Topic question generation itself now works without books (milestone 1).
-2. **Qwen2.5-3B + QLoRA path is coded but never run.** 4-bit NF4 config is in
-   `_quant_config()`. Needs a real test; expect batch 1–2.
+2. **Qwen2.5-3B QLoRA has now been run** (see §12). A 4B option was not added:
+   the 3B run already peaked at 14.2 GB of 15.9 GB.
 3. **Custom Hugging Face model** path is coded but only smoke-tested indirectly.
    `trust_remote_code` was deliberately **removed** (see §8).
 4. **`torch.compile` on Windows** is untested in a real run. It is wrapped in
@@ -253,11 +253,7 @@ must be phased: generate with the teacher -> free VRAM -> train the student.
 
 Work is on branch `distill-v2`. `main` stays at the book-era app (`b21da03`).
 
-1. **Milestone 4 — optional best-of-N then DPO.** `trl.DPOConfig` / `DPOTrainer` are
-   present; fields `beta`, `loss_type`, `max_length`, `precompute_ref_log_probs` exist.
-   Teacher and student must not be on the GPU at the same time (§8.10).
-3. **Milestone 5 — try Unsloth without breaking torch cu128, and actually run 3B QLoRA.**
-4. Later milestones: GGUF export, the new web UI, `setup.bat`, one real overnight run.
+1. **Milestone 6 — GGUF export** for Ollama or LM Studio, then the new web UI, `setup.bat`, and one full overnight run.
    Do not delete Gradio, the library, or adapters until Marcus says so.
 
 Throwaway adapters in `data/adapters` are still on disk. Do not delete them unless
@@ -298,6 +294,7 @@ Marcus asks.
 | 2026-12-04 13:38 | **M2.** Held-out quiz is stored apart from training and filtered by question text. `eval_logic_test.py` passed (new run spend stays 0, resume keeps round 2 and $1.25, exact match, stable judge). Live check: **8** topic questions + **4** general, **0** of them in the **203** training questions. Base Qwen2.5-1.5B answered in 4-bit because only **3.39 GB** was free (teacher already on the GPU). Same answers judged twice: topic **68.33** and **68.33** (gap **0.00**), general **100** and **100**. |
 | 2026-12-04 13:45 | **M3.** Spend uses `usage.prompt_tokens` and `usage.completion_tokens`. The cap is checked before the call is sent. `budget_test.py`: a metered fake teacher stopped at **$0.0040** before a call that would pass a **$0.05** cap (1 call, not the whole quiz). Live local teacher on photosynthesis: preflight **$0.0000**, actual **$0.0000** from **430** prompt tokens and **623** completion tokens. Prices are editable in the settings file under `price_table`. Local models stay $0. |
 | 2026-12-04 13:55 | **M4.** 120 questions sampled twice on Qwen2.5-1.5B 4-bit, then the teacher ranked them with the student unloaded. **100** preference pairs. DPO ran **6** steps in **3.67 s**, train loss **0.702**. Before topic **73.33** / general **100**. After topic **73.33** / general **100**. The adapter was **not kept**, because the score did not go up. The Distill screen has an optional preference switch, off by default. |
+| 2026-12-04 14:20 | **M5.** Unsloth was not installed: a dry run would replace torch 2.9.1+cu128 with a plain torch 2.14.1 wheel. Kept the current TRL/PEFT path. Qwen2.5-3B QLoRA: **29 steps in 14.8 s**, loss **3.84 → 1.50** (average train loss **1.989**). Peak VRAM **14.2 GB**. RAM **22.2 → 26.1 GB** of 47 GB, no spill. Adapter `qwen2-5-3b-instruct_20261204_142027`. The check script first printed FAIL because it treated a blank NaN loss as the starting point; the trainer log is the real result. |
 
 ### Known rough edges reported by the user at 15:20
 - ~~"Didn't let me upload ALL my PDFs"~~ **DIAGNOSED**: audited every PDF
