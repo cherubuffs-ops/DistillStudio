@@ -47,6 +47,7 @@ class RoundConfig:
     # mistake, so each chunk only produced one pair instead of four.
     pairs_per_chunk: int = 4
     use_reference: bool = False
+    use_preferences: bool = False
     base_model: str = "Qwen2.5-3B-Instruct"
     learning_rate: float = 1e-4
     epochs: float = 1.0

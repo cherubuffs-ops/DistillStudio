@@ -498,6 +498,10 @@ def build() -> gr.Blocks:
                             label="Also use books in my library as reference (optional)",
                             value=False,
                         )
+                        dist_prefs = gr.Checkbox(
+                            label="Preference rounds (optional, slower)",
+                            value=False,
+                        )
                         dist_base = gr.Dropdown(
                             label="Student model",
                             choices=["Qwen2.5-3B-Instruct", "Qwen2.5-1.5B-Instruct"],
@@ -674,7 +678,7 @@ def build() -> gr.Blocks:
             ledger = SpendLedger(cap_usd=10_000, model_name=name or "local")
             return round(ledger.preflight(calls), 4)
 
-        def _dist_start(topic, use_reference, base, rounds, pairs, lr, epochs, url, name, key, cap):
+        def _dist_start(topic, use_reference, use_preferences, base, rounds, pairs, lr, epochs, url, name, key, cap):
             if DJOB.running:
                 return "A distillation run is already going.", gr.update(), gr.update()
             topic = (topic or "").strip()
@@ -699,6 +703,7 @@ def build() -> gr.Blocks:
                     epochs=float(epochs),
                     spend_cap_usd=float(cap or 0),
                     use_reference=bool(use_reference),
+                    use_preferences=bool(use_preferences),
                 )
                 # Save the teacher settings so a restart reconnects.
                 settings_update = {
@@ -751,7 +756,7 @@ def build() -> gr.Blocks:
         teacher_model.change(_dist_estimate, [dist_pairs, teacher_model], [cost_est])
         dist_start.click(
             _dist_start,
-            [dist_topic, dist_reference, dist_base, dist_rounds, dist_pairs, dist_lr, dist_epochs,
+            [dist_topic, dist_reference, dist_prefs, dist_base, dist_rounds, dist_pairs, dist_lr, dist_epochs,
              teacher_url, teacher_model, teacher_key, spend_cap],
             [dist_msg, dist_start, dist_stop],
         )
