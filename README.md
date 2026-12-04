@@ -56,6 +56,36 @@ This is the part that makes the app worth using:
 
 The same answers graded twice on this machine scored **68.33** and **68.33**.
 
+## A real run, with the uncomfortable part left in
+
+This is the actual result of one overnight run on this machine, copied from the
+report it wrote. Nothing is rounded up.
+
+| | |
+|---|---|
+| Topic | the Byzantine Empire |
+| Student | Qwen2.5-1.5B-Instruct |
+| Teacher | `qwen/qwen3.5-9b` in LM Studio, on this PC |
+| Cap | $0.50 |
+| Questions written | 123 |
+| Topic score | **59.67 → 65.33** (+5.66) |
+| General-ability score | **100 → 75** |
+| Spent | **$0.00** (local teacher) |
+| Wall clock | **9.1 minutes** |
+| Result | Kept, because the topic score went up |
+| Exported file | Q4_K_M GGUF, 940 MB |
+
+**It got better at the topic and a little worse at being a general assistant.**
+All three arithmetic questions still passed. The one it failed was "Reply with
+exactly this one word and nothing else: pineapple", where it answered `fruit`.
+That is a small slice of four questions, so read "100 → 75" as "it broke one
+instruction it used to follow", not as a measured 25% collapse.
+
+This is the honest trade a focused fine-tune makes, and it is why the general
+slice exists and why it is reported separately instead of folded into one
+flattering number. If a run improves the topic but hurts a general answer you
+care about, do not keep it.
+
 ## The overnight run
 
 1. The teacher writes a topic outline, then questions with step-by-step reasoning.
