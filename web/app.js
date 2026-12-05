@@ -99,6 +99,8 @@ async function loadMyModels() {
 async function loadInstalledModels() {
   const student = $("student");
   const note = $("student-note");
+  const details = $("unavailable-wrap");
+  const list = $("unavailable");
   let data;
   try {
     data = await fetch("/api/models").then((r) => r.json());
@@ -106,28 +108,47 @@ async function loadInstalledModels() {
     note.textContent = "Could not read the models installed on this PC.";
     return;
   }
-  const existing = new Set(Array.from(student.options).map((o) => JSON.parse(o.value).repo));
-  const group = document.createElement("optgroup");
-  group.label = "Already on this PC (trains the original weights)";
-  for (const model of data.trainable || []) {
-    if (existing.has(model.repo)) continue;
+  const trainable = data.trainable || [];
+  const missing = data.unavailable || [];
+
+  // Show every installed model, including the ones that cannot be a student, so
+  // "where is my model?" is answerable without guessing.
+  let installed = 0;
+  for (const model of trainable) {
+    installed += 1;
     const option = document.createElement("option");
     option.value = JSON.stringify({ label: model.repo, repo: model.repo, params: model.params_b });
-    option.textContent = `${model.name} → ${model.repo}`;
-    group.appendChild(option);
+    option.textContent = `${model.name} (${model.params_b}B)`;
+    option.title = model.note || "";
+    student.appendChild(option);
   }
-  if (group.children.length) student.appendChild(group);
+  for (const model of missing) {
+    installed += 1;
+    const option = document.createElement("option");
+    option.value = JSON.stringify({ label: model.name, repo: "", params: model.params_b, disabled: true });
+    option.textContent = `${model.name} (${model.params_b}B) — cannot train: too big for this card`;
+    option.disabled = true;
+    student.appendChild(option);
+  }
 
-  const missing = data.unavailable || [];
+  const summary = $("student-summary");
+  if (summary) {
+    summary.textContent = installed
+      ? `Found ${installed} model${installed === 1 ? "" : "s"} on this PC: ${trainable.length} can be trained, ${missing.length} cannot.`
+      : "No models found in LM Studio or Ollama.";
+  }
+
   if (missing.length) {
-    $("unavailable-wrap").hidden = false;
-    const list = $("unavailable");
+    details.hidden = false;
     list.innerHTML = "";
     for (const model of missing) {
       const item = document.createElement("li");
-      item.textContent = `${model.name}: ${model.note}`;
+      item.innerHTML = `<b>${escapeHtml(model.name)}</b> (${model.params_b}B): ${escapeHtml(model.note)}`;
       list.appendChild(item);
     }
+    details.open = true;
+  } else {
+    details.hidden = true;
   }
   updateStudentNote();
 }

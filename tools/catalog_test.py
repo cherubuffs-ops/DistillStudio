@@ -66,6 +66,30 @@ def main() -> int:
     except ValueError:
         check("bad repo id is rejected", True)
 
+    print("\n=== Every installed model is either offered or explained ===")
+    inv = catalog.scan_all()
+    offered = inv.trainable()
+    explained = inv.models
+    check(
+        "every model is either trainable or has a reason",
+        all(m.trainable or m.note for m in explained),
+        f"{len(offered)} offered, {len(explained)} total",
+    )
+    check(
+        "no offered model is oversized",
+        all(m.params_b <= catalog.MAX_TRAINABLE_B for m in offered),
+    )
+    # A too-big model must say so, even when its name matches a known family.
+    _repo, big_note = catalog.map_to_repo("qwen3.5-9b", "qwen35", 9.0)
+    check(
+        "an oversized model says it is too big, not 'matched by name'",
+        "larger than" in big_note.lower(),
+        big_note[:50],
+    )
+    # A 4B model is the largest that fits and must be selectable.
+    repo_4b, _note = catalog.map_to_repo("qwen3-4b-instruct-2507", "qwen3", 4.0)
+    check("a 4B model is selectable", bool(repo_4b), repo_4b)
+
     print()
     if failures:
         print(f"{failures} check(s) failed.")
