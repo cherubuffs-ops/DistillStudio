@@ -1041,7 +1041,13 @@ function renderVram(split, gpuUsed, gpuTotal) {
     note.textContent =
       "The student is the one on the card right now. The teacher is unloaded while this happens.";
   } else {
-    note.textContent = "Nothing from DistillStudio is on the card yet. Start a run to see the split.";
+    // Neither side is loaded, so every byte shown is other software. Saying
+    // "nothing from DistillStudio is on the card" next to a 4 GB figure reads as
+    // if the app were holding it, which is exactly the wrong conclusion.
+    note.textContent =
+      other > 0.2
+        ? `Nothing from DistillStudio is loaded right now. The ${other.toFixed(2)} GB in use is Windows and your other apps (desktop, browser, overlay), not this app.`
+        : "Nothing from DistillStudio is loaded right now, and the card is essentially empty.";
   }
 }
 
