@@ -103,10 +103,25 @@ DistillStudio/
 .venv\Scripts\python.exe tools\run_all_tests.py
 ```
 
-It runs the catalog, topic generation, eval/keep rule, budget, and My Models suites
-and prints a final pass or fail count. Everything else in `tools/` is a live
-diagnostic: `gpu_check.py`, `smoke_test.py`, `engine_test.py`, `overnight_check.py`,
-`export_check.py`, and the `*_check.py` scripts that hit a real teacher.
+It runs ten offline suites and prints a final pass or fail count:
+
+| Suite | Script |
+|---|---|
+| catalog mapping | `tools/catalog_test.py` |
+| topic generation | `tools/topic_logic_test.py` |
+| eval and keep rule | `tools/eval_logic_test.py` |
+| spend cap | `tools/budget_test.py` |
+| my models | `tools/my_models_test.py` |
+| teacher context | `tools/context_check.py` |
+| video memory attribution | `tools/vram_attribution_check.py` |
+| live progress | `tools/progress_check.py` |
+| exact answer marking | `tools/exact_match_check.py` |
+| run isolation and stop | `tools/run_isolation_check.py` |
+
+The list lives in `tools/run_all_tests.py`; if you add a suite there, add it here too.
+Everything else in `tools/` is a live diagnostic: `gpu_check.py`, `smoke_test.py`,
+`engine_test.py`, `overnight_check.py`, `export_check.py`, and the `*_check.py`
+scripts that hit a real teacher.
 
 ---
 
@@ -365,7 +380,7 @@ The first is the official mirror and served every id tested: 11, 1342, 84, 2701,
   treat `data/adapters` as trusted input.
 - `.gitignore` excludes `data/`, books, weights, checkpoints, logs, exports, and
   `settings.json`. Nothing sensitive was ever committed: the full history was
-  scanned for keys, tokens, emails and personal paths before the repo went public.
+  scanned for keys, tokens, and personal paths before making the repo public.
 
 ---
 
@@ -436,3 +451,19 @@ The first is the official mirror and served every id tested: 11, 1342, 84, 2701,
 | 2026-12-05 12:35 | Renamed to DistillStudio, with compatibility for old data |
 | 2026-12-05 13:40 | Price table refreshed to official Dec 2026 rates; exact-then-longest matching |
 | 2026-12-05 14:02 | Student picker shows every installed model and says why one cannot be used |
+
+The entries above stop at 14:02 because the times came from the working session.
+Everything after that is recorded in the narrative sections above, which are the
+complete record and carry the real commit times:
+
+| When (git) | What |
+|---|---|
+| 2026-12-05 13:22 | A provider that rejects `reasoning_effort` still works as a teacher (4.7) |
+| 2026-12-05 14:04 | DistillStudio app merged into `main` |
+| 2026-12-05 14:21 | Idle GPU memory is Windows', not the app's |
+| 2026-12-05 14:56 | Teacher context documented at 4096, reply budget 2,800 (4.11) |
+| 2026-12-05 15:05 | An idle LM Studio model is not "the teacher" (4.21); live progress counts (4.22) |
+| 2026-12-05 15:12 | Short answers scored exactly: digit inside a name is not a number (4.23) |
+| 2026-12-05 15:20 | One job per run, Stop inside every loop, cloud wording (4.24–4.26) |
+| 2026-12-05 15:27 | A stop is recorded as stopped, and a deleted run stays deleted (4.27) |
+| 2026-12-05 15:54 | v0.1.0 release pass: README, HANDOFF, version, GPU check, tools path |
