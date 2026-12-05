@@ -45,12 +45,38 @@ VRAM, and 1.5B at well under half that.
 
 ## Your student can be a model you already have
 
-The student list includes the two built-in Qwen choices **and anything installed in
-LM Studio or Ollama**. A GGUF file cannot be trained, so EasyDistill finds the
-matching original weights on Hugging Face and trains those instead. Models too big
-for your card are listed with the reason rather than quietly skipped, and an
-unrecognised model is refused instead of guessed at. You can also type any Hugging
-Face repo id.
+The student list includes the two built-in Qwen choices, **anything installed in
+LM Studio or Ollama**, and **any model you have trained here before**.
+
+A GGUF file cannot be trained, so EasyDistill finds the matching original weights on
+Hugging Face and trains those instead. Models too big for your card are listed with
+the reason rather than quietly skipped, and an unrecognised model is refused instead
+of guessed at. You can also type any Hugging Face repo id.
+
+## My Models: learn a second topic without forgetting the first
+
+Every time a round is kept, the model is saved under **My Models** with a card:
+what it learned, its before and after scores, and which model it came from.
+
+Pick a saved model as the student for a new topic and it continues from what it
+already knows. About a fifth of the training data replays the earlier topics, and the
+new topic is only saved if no older topic's quiz drops by more than five points. So a
+model cannot quietly forget volcanoes while learning earthquakes. The **History**
+tab shows the family tree.
+
+## A note on cloud teachers
+
+A cloud teacher is usually stronger, and it costs real money. Two things to know:
+
+- **Check the price box.** If EasyDistill does not recognise the model name, it asks
+  you for the price per million tokens and refuses to start until you enter it. It
+  will not guess zero, because a $2 cap that cannot see the price is not a cap.
+- **Follow each provider's terms.** Some providers restrict using their output to
+  train other models. Open-weight models you run yourself have no such restriction,
+  and a local teacher costs nothing.
+
+Every teacher call counts against the cap, including writing the quiz, checking the
+answer keys, and grading — not just writing training questions.
 
 ## How the before/after score works
 
@@ -80,15 +106,26 @@ The teacher writing the quiz is usually a smallish local model, so it will
 occasionally misjudge an answer or write a weak question. EasyDistill is built with
 that in mind rather than pretending otherwise:
 
+- **Keys are checked against real sources.** When the quiz is written, each question
+  is looked up in Wikipedia (or wikis and notes you choose), and the answer key is
+  written from that snippet. Every question is labelled:
+  - **Source-backed** — with a link you can open,
+  - **Computed** — maths solved exactly with sympy,
+  - **Unverified** — the teacher's own memory, so a rough guide only.
+- **The review screen shows the evidence.** Before training, you can read every
+  question, open its source, delete the bad ones, or paste your own.
 - **Most of the mark is objective.** Short answers are exact matches. Open answers
   are scored mainly by whether the stated facts are present, which needs no judgement.
 - **The teacher is never the only opinion.** Its verdict is combined with the fact
   check, and a generous or grumpy verdict is bounded by it.
+- **The score is split honestly.** Results show the verified score and the unverified
+  score separately, never blended into one flattering number.
+- **You can spot-check the grader.** Ten graded answers with agree/disagree buttons,
+  and the percentage is saved with the run.
 - **Answers are generated the same way every time**, so a score change means the
-  model changed, not the dice. A 25-question quiz graded repeatedly came out
-  identical to the second.
-- **Bad rounds are thrown away.** If a round does not beat the model it started
-  from, it is discarded, so a lucky score cannot be kept.
+  model changed, not the dice.
+- **Bad rounds are thrown away**, and a round that wrecks general ability by more
+  than 15 points is discarded even if the topic score rose.
 
 The scores are therefore lower and more believable than a teacher-only judge gave.
 A run that used to report 65 was really around 50 once the fact check was added.
@@ -141,7 +178,9 @@ care about, do not keep it.
 
 The run screen shows the current stage, a stage-by-stage timeline, round, question
 count, money spent, and the best score so far. A **Stop** button halts after the
-current step and keeps everything saved.
+current step and keeps everything saved. Before training starts, the run pauses on a
+**Review the quiz** screen so you can read it, open the sources, and delete anything
+that looks wrong — or tick **Skip quiz review** for a fully overnight run.
 
 It also shows **video memory split by who is using it**: the student, the local
 teacher, and everything else on the desktop, with the free remainder. Windows does

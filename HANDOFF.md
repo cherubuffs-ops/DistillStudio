@@ -16,9 +16,12 @@
 
 A Windows 11 desktop app whose north star is overnight topic distillation for a
 non-coder: pick a topic and a small student model, pick a teacher, set a dollar cap,
-click Start, and in the morning see a before/after score. The book library is now an
-optional reference source, not the front door. The screen is still the Gradio app
-until the new UI (milestone 7) replaces it.
+click Start, and in the morning see a before/after score.
+
+**The app is the FastAPI screen at `http://127.0.0.1:7861`** (`server/` + `web/`).
+The old Gradio interface still runs on port 7860 if you start `app.py` yourself, but
+it is no longer the product and is not maintained. See §10 for the decision Marcus
+has not made yet about removing it.
 
 Owner: Marcus (product manager, not a coder — explain in plain English, do the work
 for him, do not hand him commands to run unless he asks for them).
@@ -26,19 +29,26 @@ for him, do not hand him commands to run unless he asks for them).
 | Requirement | Status |
 |---|---|
 | Topic-only Q&A with reasoning, no books required | **WORKS** (203 pairs, 0 bad replies; see §12) |
-| Drag & drop PDF / TXT / EPUB into a Library panel | **WORKS** (optional reference; not required to distill) |
+| Drag & drop PDF / TXT / EPUB into a Library panel | **WORKS** (optional reference notes; not required to distill) |
 | Download public-domain books by title (Project Gutenberg) | **WORKS** (via mirror, see §7) |
 | Model picker: Qwen2.5-1.5B (default), Qwen2.5-3B, Custom HF, Tiny ~50M | **WORKS** (3B QLoRA verified, see §12; Custom still untested) |
 | Student can be a model installed in LM Studio or Ollama | **WORKS** (GGUF mapped to trainable HF weights; oversized models refused) |
 | Any Hugging Face repo id as the student | **WORKS** (`spec_from_repo`, verified with TinyLlama) |
+| Quiz review screen before training, with delete and paste | **WORKS** (verified: 28 questions, 11 source-backed, delete 28→27) |
+| Source-backed answer keys (Wikipedia, extra wikis, own notes) | **WORKS** (labels verified; see §12 for what "source-backed" means) |
+| Computed math keys via sympy | **WORKS** (`12*8` → 96, `2x+4=10` → 3) |
+| Verified / unverified score split on results | **WORKS** |
+| Check the grader (10 answers, agree/disagree) | **WORKS** (saved on the run) |
+| My Models: continue a saved model on a new topic | **WORKS** (card, versioning, replay, regression guard; see `tools/my_models_test.py`) |
 | Run history, reopen any past run, survive a restart | **WORKS** (`data/runs/`, verified by reopening a finished run) |
 | Live stage timeline, stop button, before/after chart | **WORKS** (verified in a live browser session) |
+| GPU split by student / teacher / desktop | **WORKS** (measured 1.47 GB / 6.10 GB / 3.60 GB) |
 | One-click setup + desktop shortcut | **WORKS** (`setup.bat` on a fresh clone; `make_shortcut.bat`) |
 | Export a trained adapter to GGUF and open it in LM Studio | **WORKS** (3B → Q4_K_M, verified answering) |
-| QLoRA 4-bit for ≥3B | **CODED, UNTESTED** |
-| Train button, live loss graph, progress bar, sample box | **WORKS** |
-| Coach tab: coach asks, model answers twice, DPO training | **UI SHELL ONLY — NOT WIRED** |
-| Chat tab | **WORKS** |
+| QLoRA 4-bit for ≥3B | **WORKS** (29 steps, loss 3.84 → 1.50, peak 14.2 GB) |
+| Train button, live loss graph, progress bar, sample box | **WORKS** (Gradio screen only) |
+| Coach tab (Gradio): coach asks, model answers twice, DPO training | **NOT WIRED** (the real DPO stage lives in `easydistill/dpo.py` and runs from the new screen) |
+| Chat tab (Gradio) | **WORKS** |
 | Save / load models | **WORKS** (save + load adapters) |
 | API key in local settings file, never in code | **WORKS** |
 | GPU name check, stop if CPU fallback | **WORKS** |
@@ -83,22 +93,39 @@ full list: `requirements.txt`. Torch is installed separately (CUDA wheel index).
 ```
 EasyDistill.bat
 ```
-Double-click that file in the project folder. Opens `http://127.0.0.1:7860`. Bound to localhost only (not exposed to the network).
+Double-click that file in the project folder, or use the desktop shortcut.
+It starts the FastAPI server and opens **`http://127.0.0.1:7861`**. The server
+listens on localhost only and is not exposed to the network. The launcher refuses
+to start a second copy if one is already answering, and opens the existing one.
 
 Headless launch (what the agent uses), run from the project folder:
 ```powershell
-Start-Process -FilePath ".\.venv\Scripts\python.exe" -ArgumentList "app.py" `
-  -RedirectStandardOutput "app_out.log" -RedirectStandardError "app_err.log" -WindowStyle Hidden
+Start-Process -FilePath ".\.venv\Scripts\python.exe" `
+  -ArgumentList "-m","uvicorn","server.main:app","--host","127.0.0.1","--port","7861" `
+  -WindowStyle Hidden
 ```
+
+The old Gradio interface is still there if you want it:
+`.venv\Scripts\python.exe app.py` → `http://127.0.0.1:7860`. It is not the product.
 
 ### Diagnostic scripts (all under `tools/`)
 | Script | Purpose |
 |---|---|
+| `run_all_tests.py` | Every offline suite. Prints ALL PASSED or the count failed. |
 | `gpu_check.py` | Proves CUDA + sm_120 + bf16. Exit 1 on failure. |
 | `smoke_test.py` | Library, chunking, EPUB/TXT import, settings, Gradio. No GPU needed. |
 | `engine_test.py` | Full train + chat round trip. `--tiny` for the fast path. |
 | `batch_check.py` | Checks batch-size estimate is fast and sane. |
 | `oom_diag.py` | Proves VRAM is released between failed batch attempts. |
+| `catalog_test.py` | Installed-model mapping and repo-to-spec rules. |
+| `topic_logic_test.py` | Topic generation, dedupe, truncated reply handling. |
+| `eval_logic_test.py` | Fact judge bounds, keep rule, unscored handling. |
+| `budget_test.py` | Spend cap, and that an unpriced model is never free. |
+| `my_models_test.py` | Versioned names, cards, replay, regression guard. |
+| `topic_gen_check.py` | Live teacher, 200 pairs, prints parse failure rate. |
+| `eval_check.py` | Base model scored twice on one held-out quiz. |
+| `overnight_check.py` | One full run end to end with a printed report. |
+| `export_check.py` | Merge → GGUF → quantize → inspect the tensors. |
 
 ---
 
@@ -106,28 +133,48 @@ Start-Process -FilePath ".\.venv\Scripts\python.exe" -ArgumentList "app.py" `
 
 ```
 EasyDistill/
-  EasyDistill.bat            launcher
-  app.py                   Gradio UI (Library, Train, Chat, Distill, Coach)
-  requirements.txt         non-torch deps
-  HANDOFF.md               this file
+  EasyDistill.bat            launcher: starts the server, opens the browser
+  setup.bat                  one-click install, offers a desktop shortcut
+  make_shortcut.bat          desktop shortcut only
+  app.py                     old Gradio screen (optional, port 7860)
+  requirements.txt           non-torch deps
+  HANDOFF.md                 this file
+  README.md                  what a user reads first
+  server/
+    main.py                  FastAPI: JSON API + SSE, no telemetry, readable errors
+  web/
+    index.html               all screens
+    app.js                   wizard, review, progress, results, history, settings
+    style.css                dark theme
   easydistill/
     __init__.py
-    config.py              paths, model catalogue, settings load/save, defaults
-    library.py             optional reference books (import, Gutenberg, chunking)
-    curriculum.py          topic -> subtopic outline -> question prompts
-    data_gen.py            book Q&A cache, topic Q&A + reasoning, Dolly mix, teacher client
-    distill.py             round loop (generate -> train -> score -> keep or discard)
-    evaluate.py            per-topic held-out quiz, exact + teacher-as-judge scoring
-    model.py               loading, LoRA/QLoRA, VRAM safety, training, chat
-    gpu.py                 NVML telemetry (GpuMonitor) + RateMeter
-  data/                    gitignored
-    library/               books
-    topics/<slug>/         topic questions + outline.json
-    qa/                    book-chunk Q&A cache
-    adapters/<name>/       saved LoRA adapters + easydistill_manifest.json
-    runs/                  trainer output dirs
-    tiny/                  from-scratch model artifacts
-  tools/                   diagnostics, including topic_logic_test.py and topic_gen_check.py
+    config.py                paths, model catalogue, settings defaults
+    library.py               optional reference books (import, Gutenberg, chunking)
+    curriculum.py            topic -> subtopic outline -> question prompts
+    data_gen.py              teacher client (streaming, /v1 fix), topic Q&A, Dolly mix
+    sources.py               Wikipedia / extra wikis / own notes, sympy math, evidence checks
+    evaluate.py              held-out quiz, fact+verdict grading, verified split, review helpers
+    distill.py               round loop, review pause, honest headline, GPU phasing
+    dpo.py                   preference training stage
+    preferences.py           best-of-N sampling and ranking
+    my_models.py             saved models, cards, replay, regression guard, family tree
+    budget.py                real token spend, refuse unpriced models
+    model.py                 loading, LoRA/QLoRA, VRAM safety, training, chat
+    models_io.py             merge, GGUF, quantize, LM Studio / Ollama import
+    runs.py                  durable run records + crash reconciliation
+    gpu.py                   NVML telemetry, student/teacher VRAM split
+    catalog.py               installed models -> trainable HF weights
+    tools/                   diagnostics and tests (see §3)
+  data/                      gitignored
+    library/                 books
+    topics/<slug>/           topic questions + outline.json
+    qa/                      book-chunk Q&A cache
+    adapters/<name>/         saved LoRA adapters + manifest
+    runs/<id>/run.json       one durable record per run
+    models/<name>/           My Models: adapter + model_card.json
+    sources_cache/           source lookups, so a re-run is instant
+    exports/                 merged copy + GGUF per export
+    tiny/                    from-scratch artifacts
 ```
 
 ---
@@ -151,22 +198,34 @@ EasyDistill/
 
 ## 6. Known gaps / not yet verified
 
-1. **Coach tab is a UI shell.** Settings save, "Test connection" works, but the DPO
-   loop there does nothing. The real preference stage now lives in the engine and
-   runs from the new UI's checkbox (milestone 4, `easydistill/dpo.py`).
-2. **Qwen2.5-3B QLoRA has now been run** (see §12). A 4B option was not added:
-   the 3B run already peaked at 14.2 GB of 15.9 GB.
-3. **Custom Hugging Face model** path is coded but only smoke-tested indirectly.
-   `trust_remote_code` was deliberately **removed** (see §8).
-4. **`torch.compile` on Windows** is untested in a real run. It is wrapped in
+1. **Source lookups are best-effort.** "Source-backed" means the key facts were
+   found on the linked page, not that the page is the final authority. A weak
+   snippet can still produce a wrong key; that is why the review screen and the
+   grader spot-check exist.
+2. **Wikipedia rate limits.** Lookups run about one every two seconds and retry on
+   HTTP 429. A first quiz on a new topic can take a couple of minutes; the cache in
+   `data/sources_cache/` makes every later run instant.
+3. **About half a quiz comes back unverified** on this machine's small teacher. That
+   is honest, not broken: those questions are reported separately and never counted
+   as verified.
+4. **The separate grader is wired but unproven.** Settings saves the address, model
+   and key, and the cost goes through the cap, but no real second-model grading run
+   has been measured yet.
+5. **My Models regression check is only as good as the old quiz.** It re-scores the
+   older topic's saved questions; if that quiz was itself unverified, the guard is
+   weak.
+6. **Custom Hugging Face model** path is coded but only smoke-tested indirectly.
+   `trust_remote_code` is deliberately **removed** (see §8).
+7. **`torch.compile` on Windows** is untested in a real run. It is wrapped in
    try/except and falls back with a visible note, so it cannot break a run.
-5. **Batch size is conservative** (3 rather than the true 4). Correct but ~25% slower
+8. **Batch size is conservative** (3 rather than the true 4). Correct but ~25% slower
    than optimal. Acceptable; do not "fix" by guessing upward.
-6. **Tiny-from-scratch** trains and saves, but output is gibberish after a few steps
+9. **Tiny-from-scratch** trains and saves, but output is gibberish after a few steps
    — expected for a randomly initialised 50M model. Needs many more steps to be fun.
-7. **No desktop shortcut / installer yet.** Launcher is a .bat file.
-8. **Sample text during training** currently uses the model *without* the adapter
-   properly synced in some cases — it does generate, but treat it as indicative.
+10. **The Gradio screen and the Library are still present.** Not deleted, not
+    maintained. See §10 before touching them.
+11. **Sample text during training** uses the model *without* the adapter properly
+    synced in some cases — it does generate, but treat it as indicative.
 
 ---
 
