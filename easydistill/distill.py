@@ -335,7 +335,14 @@ class DistillJob:
 
     def _run(self, cfg, teacher, chunks, price_model) -> None:
         st = self.state
-        local_teacher = price_model == "local"
+        # "Local" means the teacher runs on this PC, which is decided by the
+        # address, not the model name. Testing the name made every local run
+        # look remote, so the teacher was never unloaded before training and
+        # the two competed for the card.
+        teacher_url = str(getattr(teacher, "base_url", "") or "").lower()
+        local_teacher = any(host in teacher_url for host in ("127.0.0.1", "localhost", "0.0.0.0")) or (
+            price_model == "local"
+        )
         try:
             from .budget import SpendLedger
 
@@ -365,6 +372,10 @@ class DistillJob:
 
             if (cfg.topic or "").strip() and teacher is not None:
                 st.message = "Writing the held-out quiz..."
+                if local_teacher:
+                    # Recorded before the call as well as after, because this is
+                    # the whole time the teacher is resident on the card.
+                    record_teacher_vram(_teacher_usage_gb(teacher))
                 items = evaluate.ensure_topic_test(
                     cfg.topic.strip(), teacher, rounds=int(cfg.rounds), budget=ledger
                 )

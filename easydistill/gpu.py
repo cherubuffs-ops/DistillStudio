@@ -189,10 +189,16 @@ def _device_used_gb() -> tuple[float, float]:
 
 
 def vram_split(student_active: bool = False, teacher_active: bool = False) -> VramSplit:
-    """Build the current split from the last known per-side figures."""
+    """
+    Build the current split from the last known per-side figures.
+
+    The two sides take turns, so "not active" does not mean zero: the last
+    measured figure is still the best answer for how much that side needs. The
+    flags tell the screen whether it is on the card right now.
+    """
     used, total = _device_used_gb()
-    student = LAST_STUDENT_GB if student_active else 0.0
-    teacher = LAST_TEACHER_GB if teacher_active else 0.0
+    student = LAST_STUDENT_GB
+    teacher = LAST_TEACHER_GB
     if student + teacher > used:
         # Never report more than the card actually holds.
         scale = used / (student + teacher) if (student + teacher) else 1.0

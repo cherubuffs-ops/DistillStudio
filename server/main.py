@@ -31,6 +31,72 @@ app = FastAPI(
 )
 
 
+@app.exception_handler(Exception)
+async def _friendly_error(request, exc: Exception):  # noqa: ANN001
+    """
+    Never show a traceback in the browser.
+
+    A person using this app should see a sentence they can act on, not a stack
+    trace. The full detail is printed to the console window for debugging.
+    """
+    import traceback
+
+    from fastapi.responses import JSONResponse
+
+    traceback.print_exc()
+    return JSONResponse(
+        status_code=500,
+        content={
+            "ok": False,
+            "message": (
+                "Something went wrong inside EasyDistill. The console window has the "
+                f"details. Last error: {type(exc).__name__}: {str(exc)[:200]}"
+            ),
+        },
+    )
+
+
+@app.exception_handler(422)
+async def _friendly_validation(request, exc: Exception):  # noqa: ANN001
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(
+        status_code=422,
+        content={
+            "ok": False,
+            "message": (
+                "The app sent a request it could not understand. Reload the page and "
+                "try again; if it keeps happening, the screen is out of date."
+            ),
+        },
+    )
+
+
+@app.middleware("http")
+async def _catch_bad_requests(request, call_next):  # noqa: ANN001
+    """
+    Turn a malformed request into a readable message.
+
+    FastAPI's default answer is a nested validation blob, which is useless to
+    someone reading it in a browser.
+    """
+    response = await call_next(request)
+    if response.status_code == 422:
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(
+            status_code=422,
+            content={
+                "ok": False,
+                "message": (
+                    "The app sent a request it could not understand. Reload the page and "
+                    "try again; if it keeps happening, the screen is out of date."
+                ),
+            },
+        )
+    return response
+
+
 @app.on_event("startup")
 def _reconcile_runs() -> None:
     """A run marked running from a previous process can never finish."""
@@ -312,7 +378,12 @@ def start_run(body: RunRequest) -> dict:
                     "ok": False,
                     "message": "You asked to use your books, but the library is empty.",
                 }
-        job.start(cfg, teacher, chunks, teacher.model)
+        # For a teacher on this PC, the price is zero and should be recorded as
+        # such; for a cloud teacher, the model name picks the price row.
+        is_local = any(
+            host in body.teacher_url.lower() for host in ("127.0.0.1", "localhost", "0.0.0.0")
+        )
+        job.start(cfg, teacher, chunks, "local" if is_local else teacher.model)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "message": str(exc)[:300]}
     run = {

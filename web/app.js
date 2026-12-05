@@ -567,22 +567,28 @@ function renderVram(split, gpuUsed, gpuTotal) {
   $("vram-student").style.width = pct(student);
   $("vram-teacher").style.width = pct(teacher);
   $("vram-other").style.width = pct(other);
-  $("vram-student-gb").textContent = `${student.toFixed(2)} GB`;
-  $("vram-teacher-gb").textContent = `${teacher.toFixed(2)} GB`;
   $("vram-other-gb").textContent = `${other.toFixed(2)} GB`;
   $("vram-free-gb").textContent = `${free.toFixed(2)} GB`;
   $("vram-total").textContent = `${used.toFixed(2)} of ${total.toFixed(2)} GB in use`;
 
   const note = $("vram-note");
-  if (split.teacher_active && student > 0) {
+  const studentLabel = split.student_active ? "on the card now" : "at rest";
+  const teacherLabel = split.teacher_active ? "on the card now" : "at rest";
+  $("vram-student-gb").textContent = `${student.toFixed(2)} GB · ${studentLabel}`;
+  $("vram-teacher-gb").textContent = `${teacher.toFixed(2)} GB · ${teacherLabel}`;
+
+  if (student > 0 && teacher > 0) {
     note.textContent =
-      "Windows does not report per-program video memory, so these shares are measured while each one is loaded. They take turns rather than overlapping, which is why the total moves.";
-  } else if (split.teacher_active) {
-    note.textContent = "The teacher is on the card right now. It is unloaded before training so the student can have the room.";
-  } else if (student > 0) {
-    note.textContent = "The student is on the card right now. The teacher is unloaded while this happens.";
+      "Windows does not report per-program video memory, so each side is measured while it is loaded. " +
+      `Student ${studentLabel}; teacher ${teacherLabel}. They take turns, so they are never on the card at the same time.`;
+  } else if (split.teacher_active || teacher > 0) {
+    note.textContent =
+      "The teacher is the one on the card right now. It is unloaded before training so the student has the room to itself.";
+  } else if (split.student_active || student > 0) {
+    note.textContent =
+      "The student is the one on the card right now. The teacher is unloaded while this happens.";
   } else {
-    note.textContent = "Nothing from EasyDistill is on the card at this moment.";
+    note.textContent = "Nothing from EasyDistill is on the card yet. Start a run to see the split.";
   }
 }
 
