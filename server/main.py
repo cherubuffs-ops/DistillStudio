@@ -722,11 +722,13 @@ def current_run() -> dict:
             status = "failed"
         elif state.awaiting_review:
             status = "review"
-        elif state.complete and state.stages and any(
+        elif state.complete and (job.stop_requested or any(
             "stopped" in stage.lower() for stage in state.stages
-        ):
+        )):
             # A run the user stopped finishes the round it was in, then ends.
-            # Calling that "done" would suggest every round completed.
+            # Calling that "done" would suggest every round completed. The stop
+            # flag is checked first because a clean stop leaves stopped_reason
+            # empty and does not always leave the word "stopped" in a stage.
             status = "stopped"
         elif state.complete:
             status = "done"

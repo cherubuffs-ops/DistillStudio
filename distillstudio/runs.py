@@ -126,7 +126,19 @@ def reconcile() -> int:
 
 
 def delete(run_id: str) -> bool:
-    """Remove a run from the index. The folder is left on disk on purpose."""
+    """
+    Remove a run completely: the index row and the folder on disk.
+
+    The folder used to be left behind on purpose, which meant anything still
+    holding that record could write it back and the deleted run would reappear
+    in the history a moment later. A delete the user asked for has to stay
+    deleted, so the folder goes too.
+    """
+    import shutil
+
     rows = [r for r in _read_index() if r.get("id") != run_id]
     INDEX_PATH.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    folder = RUNS_DIR / run_id
+    if folder.exists():
+        shutil.rmtree(folder, ignore_errors=True)
     return True

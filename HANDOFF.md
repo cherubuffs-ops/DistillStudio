@@ -326,6 +326,16 @@ in `exc.body`, not `str(exc)`, so `friendly_teacher_error` reads it: a bad key n
 says "rejected the API key" instead of "Error code: 400", and an unexplained failure
 quotes the provider's own words.
 
+### 4.27 A deleted run must stay deleted, and a stop is not "done"
+Two related leaks found while cleaning up after the fix in 4.24:
+- `runs.delete()` removed the index row but deliberately left `runs/<id>/` on disk.
+  A job that was still finishing would then `_save()` the stale record and put the
+  deleted run straight back in the history. Delete now removes the folder as well.
+- `_save_record` derived status from `stopped_reason`, which is reserved for
+  *failures*. A clean user stop left it empty, so the run was filed as **done** on
+  disk while the screen said stopped. Both now ask the stop flag, exposed as
+  `DistillJob.stop_requested`.
+
 ---
 
 ## 5. Project Gutenberg

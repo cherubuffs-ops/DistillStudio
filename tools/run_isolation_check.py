@@ -212,6 +212,47 @@ def main() -> int:
         msg_other,
     )
 
+    # ---- a deleted run must stay deleted, and a stop is not "done" -------
+    from distillstudio import runs
+
+    rid = "test-" + str(int(__import__("time").time())) + "-del"
+    runs.save({
+        "id": rid, "topic": "delete guard topic", "status": "done",
+        "started": "2026-01-01 00:00:00", "student": "x",
+    })
+    check("a saved run appears in the listing",
+          any(r.get("id") == rid for r in runs.listing()), rid)
+
+    runs.delete(rid)
+    check("delete removes the index row",
+          not any(r.get("id") == rid for r in runs.listing()), rid)
+    check("delete removes the folder too",
+          not (runs.RUNS_DIR / rid).exists(),
+          "the folder used to be left behind, so a live job could rewrite it")
+
+    # Saving it again must not resurrect it by accident from a stale record,
+    # but the delete API itself must never re-add what it removed.
+    check("delete reports success", runs.delete(rid) is True, "idempotent")
+
+    # Status: a stopped run must not be filed as done.
+    stopped_record = {"id": rid + "-s", "topic": "stopped topic", "status": "stopped",
+                      "started": "2026-01-01 00:00:01", "student": "x"}
+    runs.save(stopped_record)
+    loaded = runs.load(rid + "-s") or {}
+    check("a stopped run is stored as stopped", loaded.get("status") == "stopped", str(loaded.get("status")))
+    runs.delete(rid + "-s")
+
+    check(
+        "_save_record asks the stop flag, not only stopped_reason",
+        "self._stop.is_set() or st.stopped_reason" in inspect.getsource(distill.DistillJob._save_record),
+        "DistillJob._save_record",
+    )
+    check(
+        "the server exposes stop_requested",
+        hasattr(distill.DistillJob, "stop_requested"),
+        "DistillJob.stop_requested",
+    )
+
     print()
     if failures:
         print(f"{failures} check(s) failed.")

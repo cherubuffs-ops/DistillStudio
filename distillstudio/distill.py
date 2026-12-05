@@ -225,6 +225,17 @@ class DistillJob:
     def running(self) -> bool:
         return self.state.running
 
+    @property
+    def stop_requested(self) -> bool:
+        """
+        Whether the user asked this run to stop.
+
+        Public so the server can describe a finished run correctly: a clean stop
+        leaves stopped_reason empty, so asking the flag is the only way to tell a
+        stopped run from one that finished every round.
+        """
+        return self._stop.is_set()
+
     def stop(self) -> None:
         self._stop.set()
         self.state.message = "Stopping after this round..."
@@ -295,7 +306,12 @@ class DistillJob:
                 "status": (
                     "review" if st.awaiting_review
                     else "running" if st.running
-                    else ("stopped" if st.stopped_reason else "done")
+                    # A run the user stopped is not "done": it did not finish its
+                    # rounds. Asking the stop flag directly is the only reliable
+                    # signal, because stopped_reason is reserved for failures and
+                    # is empty for a clean stop, so these runs were filed as done.
+                    else "stopped" if self._stop.is_set() or st.stopped_reason
+                    else "done"
                 ),
                 "round": st.round,
                 "rounds": st.total_rounds,
@@ -829,11 +845,16 @@ class DistillJob:
             st.stopped_reason = traceback.format_exc()[-1200:]
         finally:
             st.running = False
-            self._save()
+            # Mark it stopped *before* saving. This used to run the other way
+            # round: _save() wrote status "done", and only then did the record
+            # say "stopped", so the file on disk disagreed with the screen and a
+            # stopped run looked finished.
             if self._stop.is_set() and not st.complete:
                 record = getattr(self, "_record", None)
                 if record:
                     record["status"] = "stopped"
+                    record["message"] = st.message or "Stopped by the user."
+            self._save()
 
     # -- helpers ----------------------------------------------------------
     def _set_progress(self, done: int, total: int, label: str) -> None:
