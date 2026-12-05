@@ -72,8 +72,13 @@ if errorlevel 1 (
 
 REM ---------- 5. GGUF tools ----------
 echo  [5/5] Checking the GGUF export tools...
-if not exist "%USERPROFILE%\EasyDistill-tools\convert_hf_to_gguf.py" (
-    echo  Fetching llama.cpp conversion tools into %USERPROFILE%\EasyDistill-tools ...
+REM New installs use DistillStudio-tools. An existing EasyDistill-tools folder that
+REM already has the converter in it is reused, never moved or deleted, and matches
+REM what tools\install_gguf_tools.ps1 does.
+set "GGUF_ROOT=%USERPROFILE%\DistillStudio-tools"
+if exist "%USERPROFILE%\EasyDistill-tools\convert_hf_to_gguf.py" if not exist "%GGUF_ROOT%\convert_hf_to_gguf.py" set "GGUF_ROOT=%USERPROFILE%\EasyDistill-tools"
+if not exist "%GGUF_ROOT%\convert_hf_to_gguf.py" (
+    echo  Fetching llama.cpp conversion tools into %GGUF_ROOT% ...
     powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\install_gguf_tools.ps1"
     if errorlevel 1 (
         echo.
@@ -89,8 +94,9 @@ echo  Checking the GPU...
 ".venv\Scripts\python.exe" tools\gpu_check.py
 if errorlevel 1 (
     echo.
-    echo  The GPU check failed. See the lines above.
-    echo  DistillStudio needs an NVIDIA card with CUDA 12.8 or newer.
+    echo  Setup stopped: training needs an NVIDIA GPU, and none was found.
+    echo  AMD and Intel GPUs are not supported for training yet.
+    echo  See the GPU check output above for the details.
     pause
     exit /b 1
 )

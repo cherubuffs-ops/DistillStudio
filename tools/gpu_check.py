@@ -1,9 +1,14 @@
 r"""
 DistillStudio GPU gate.
 
-Purpose: prove PyTorch is using the RTX 5070 Ti (Blackwell, sm_120) with bf16
-before any training code is allowed to run. Returns exit code 1 on failure so
-scripts can stop rather than silently fall back to CPU.
+Purpose: prove PyTorch can actually compute on an NVIDIA GPU with CUDA before any
+training code is allowed to run. Returns exit code 1 on failure, so setup.bat can
+stop rather than leave someone with a CPU-only install that will never train.
+
+Any working NVIDIA card passes. This is not a Blackwell check: a 30-series or
+40-series card is fine, and bf16 is reported as a note rather than a failure
+because the trainer falls back to fp16. AMD and Intel GPUs are not supported for
+training yet, and a machine with no CUDA device fails with that message.
 
 Run:  .venv\Scripts\python.exe tools\gpu_check.py
 """
@@ -34,15 +39,23 @@ def main() -> int:
 
     if not cuda_available:
         print()
-        print("FAIL: PyTorch cannot see a CUDA GPU.")
-        print("This usually means the CPU-only torch build was installed,")
-        print("or the NVIDIA driver is older than the CUDA runtime.")
+        print("FAIL: no NVIDIA GPU with CUDA was found.")
+        print()
+        print("  DistillStudio needs an NVIDIA GPU to train. AMD and Intel GPUs")
+        print("  are not supported for training yet.")
+        print()
+        print("  If you do have an NVIDIA card, this usually means the CPU-only")
+        print("  PyTorch build was installed, or the NVIDIA driver is older than")
+        print("  the CUDA runtime.")
         return 1
 
     device_count = torch.cuda.device_count()
     line("GPU count", device_count)
     if device_count == 0:
-        print("\nFAIL: No CUDA devices reported.")
+        print()
+        print("FAIL: no NVIDIA GPU with CUDA was found.")
+        print("  DistillStudio needs an NVIDIA GPU to train. AMD and Intel GPUs")
+        print("  are not supported for training yet.")
         return 1
 
     name = torch.cuda.get_device_name(0)
@@ -111,19 +124,24 @@ def main() -> int:
     torch.cuda.empty_cache()
 
     print()
-    verdict = kernel_ok and bf16_ok
-    if verdict:
-        print("PASS - CUDA is active on a Blackwell GPU with bf16 support.")
+    # Any card that can actually compute passes. Missing native kernels for a
+    # brand-new architecture, or no bf16, are reported as notes: the trainer
+    # falls back to fp16, so they make a run slower or less stable, not broken.
+    if kernel_ok:
+        print(f"PASS - CUDA is active on {name} ({arch}).")
+    else:
+        print(f"PASS - CUDA is active on {name} ({arch}).")
+        print(f"  Note: this PyTorch build has no kernels compiled for {arch}, so it")
+        print("  is running through a compatibility path. Updating PyTorch to a build")
+        print("  for CUDA 12.8 or newer will make training much faster.")
+    if bf16_ok:
         print("Training will use bf16 mixed precision on the GPU.")
-        return 0
-
-    print("WARN - GPU is visible but not fully supported by this build.")
-    if not kernel_ok:
-        print(f"  * No native {arch} kernels. Install torch built for CUDA 12.8+.")
-    if not bf16_ok:
-        print("  * bf16 unsupported. Training would have to use fp16, which is")
-        print("    less stable for LoRA on this card.")
-    return 1
+    else:
+        print("Training will use fp16 instead of bf16 on this card, which is slightly")
+        print("less stable for LoRA but works.")
+    print()
+    print("Ready to train.")
+    return 0
 
 
 if __name__ == "__main__":

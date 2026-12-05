@@ -1,5 +1,5 @@
 ﻿@echo off
-REM Put an DistillStudio shortcut on the desktop.
+REM Put a DistillStudio shortcut on the desktop.
 REM Run this once after setup.bat. It only creates a shortcut; nothing is installed.
 setlocal
 cd /d "%~dp0"
