@@ -142,8 +142,13 @@ class RunRequest(BaseModel):
 
 
 def _public_settings() -> dict:
+    from distillstudio import __version__
+
     saved = config.load_settings()
     return {
+        # Single source of truth is distillstudio/__init__.py; the page shows it
+        # so a user can tell which release they are running.
+        "version": __version__,
         "teacher_url": saved.get("coach_base_url") or "http://127.0.0.1:1234/v1",
         "teacher_model": saved.get("coach_model") or "",
         "has_key": bool(saved.get("coach_api_key")),

@@ -37,8 +37,19 @@ function startNewRun() {
 }
 
 // ---------------------------------------------------------------- settings
+function showVersion(version) {
+  // One value, read from the server, which reads it from
+  // distillstudio/__init__.py. There is no second copy to drift.
+  const text = version ? `DistillStudio ${version}` : "";
+  const badge = $("app-version");
+  if (badge) badge.textContent = version ? `v${version}` : "";
+  const about = $("about-version");
+  if (about) about.textContent = text || "DistillStudio";
+}
+
 async function loadSettings() {
   const data = await fetch("/api/settings").then((r) => r.json());
+  showVersion(data.version);
   const student = $("student");
   student.innerHTML = "";
   for (const name of data.students) {
@@ -816,6 +827,7 @@ async function loadPrices() {
 
 $("gear").onclick = async () => {
   const data = await fetch("/api/settings").then((r) => r.json());
+  showVersion(data.version);
   $("set-url").value = data.teacher_url;
   $("set-model").value = data.teacher_model;
   $("set-key").value = "";

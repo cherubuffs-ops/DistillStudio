@@ -43,6 +43,16 @@ header {
 
 .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; }
 .mark { color: var(--accent-2); font-size: 14px; }
+/* The release number, so a user can say which version they are running. */
+.version {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted, #7c8899);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+  letter-spacing: 0.02em;
+}
 
 nav { display: flex; gap: 4px; }
 .tab {
