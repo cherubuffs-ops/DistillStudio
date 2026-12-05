@@ -217,7 +217,7 @@ def start_run(body: RunRequest) -> dict:
             "ok": False,
             "message": f"“{topic}” is too short. Type something like 'medieval history'.",
         }
-    if body.student not in config.MODELS:
+    if not (body.student_repo or "").strip() and body.student not in config.MODELS:
         return {"ok": False, "message": "Pick a student model from the list."}
     if body.cap_usd < 0:
         return {"ok": False, "message": "The dollar cap cannot be negative."}
@@ -296,6 +296,12 @@ def current_run() -> dict:
             status = "running"
         elif state.stopped_reason:
             status = "failed"
+        elif state.complete and state.stages and any(
+            "stopped" in stage.lower() for stage in state.stages
+        ):
+            # A run the user stopped finishes the round it was in, then ends.
+            # Calling that "done" would suggest every round completed.
+            status = "stopped"
         elif state.complete:
             status = "done"
         else:
