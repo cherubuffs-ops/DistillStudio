@@ -4,7 +4,7 @@
 > EasyDistill build. Update it at the end of every work session. If a future session is
 > unsure what is done, what is broken, or what to do next, the answer is in here.
 >
-> Last updated: 2026-12-04 21:15 (America/New_York)
+> Last updated: 2026-12-05 03:45 (America/New_York)
 
 ---
 
@@ -259,19 +259,40 @@ must be phased: generate with the teacher -> free VRAM -> train the student.
 
 ## 10. Next steps, in order
 
-Work is on branch `distill-v2`. `main` stays at the book-era app (`b21da03`).
+Work is on branch `distill-v2`. `main` still has the old book-era app; merging is a
+decision for Marcus, not something to do silently overnight.
+
+**The whole roadmap is implemented and verified.** What is left is tuning, not features:
 
 1. **Learning rate is the thing to watch.** A 1.5B model improves at `2e-5` and
    collapses at `5e-5` or `1e-4` on 40-120 question datasets. The default is `2e-5`.
-   If a bigger dataset starts under-performing, test the rate before blaming the data.
+   If a bigger dataset under-performs, test the rate before blaming the data.
 2. **The general-ability slice still dips** (100 → 75) on the small model. The next
-   real improvement is raising the Dolly share or adding the general rows as a fixed
-   eval slice with more than four questions.
+   real improvement is raising the Dolly share, or widening that slice beyond four
+   questions so the dip is measured rather than guessed.
 3. **Unsloth is deliberately not installed**: a dry run would replace
-   `torch 2.9.1+cu128` with a plain wheel, which the RTX 50-series needs CUDA 12.8 for.
+   `torch 2.9.1+cu128` with a plain wheel, and the RTX 50-series needs CUDA 12.8.
 4. **Gradio is still present** on port 7860 for comparison. Remove it only if Marcus
    says so.
-5. Run several real overnight sessions and compare kept-round rates.
+5. Run several real overnight sessions and compare how often a round is kept.
+
+## 10a. What the app contains now (overnight session, 2026-12-05)
+
+| Area | State |
+|---|---|
+| Topic mode | Works with no books; optional reference notes from the library |
+| Student | 3 built-in picks, any installed LM Studio/Ollama model, or any HF repo id |
+| Teacher | LM Studio/Ollama on this PC, or any OpenAI-compatible cloud endpoint |
+| Budget | Real token counts, cap checked before each call, editable prices, pre-flight estimate |
+| Scoring | Hidden per-topic quiz built before training, filtered out of training data, exact + teacher judge |
+| Rounds | Multiple rounds, each starting from the best kept model, keep-or-discard proven by `should_keep` |
+| Preferences | Optional best-of-N ranking plus a real DPO pass, kept only if it beats the round |
+| Training | LoRA/QLoRA, VRAM cap, measured batch probe, OOM ladder, 3B verified at 14.2 GB peak |
+| Export | Merge → GGUF → quantize → LM Studio import or Ollama Modelfile |
+| UI | Step wizard, chips, live timeline, stop, results with chart, history tab, settings dialog |
+| Durability | Every run written to `data/runs/` as it happens; survives crash, restart, closed browser |
+| Setup | `setup.bat` (uv, Python 3.12, CUDA torch, deps, GGUF tools, GPU check), `make_shortcut.bat` |
+| Tests | `tools/run_all_tests.py` runs catalog, topic, eval/keep, and budget suites |
    The new local UI is up at `http://127.0.0.1:7861`. Gradio on port 7860 is still there.
    Export works: `data/exports/<adapter>/` holds the merged weights, the GGUF, and `Modelfile`.
    Do not delete Gradio, the library, or adapters until Marcus says so.
@@ -301,7 +322,6 @@ Marcus asks.
 ---
 
 ## 12. Session log
-
 | When | What |
 |---|---|
 | 14:19 | Environment created (`uv venv --python 3.12`), torch cu128 + libs installed |
