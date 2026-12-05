@@ -100,3 +100,6 @@ dialog {
 .answer .label { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; }
 label.check { display: flex; align-items: center; gap: 10px; }
 label.check input { width: auto; margin: 0; }
+details summary { cursor: pointer; margin-top: 8px; }
+.small { font-size: 13px; }
+.small li { margin: 6px 0; }

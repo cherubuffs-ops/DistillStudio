@@ -132,6 +132,33 @@ class ModelSpec:
         return self.label == "Custom Hugging Face model"
 
 
+def spec_from_repo(repo: str, params_b: float | None = None) -> ModelSpec:
+    """
+    Build a spec for any Hugging Face repo id.
+
+    The label carries the parameter count when the catalog knows it, so the
+    batch-size probe still has a sane starting guess. Precision is decided the
+    same way as the Custom box: QLoRA above 2B, or whenever the size is unknown,
+    because that is the safe choice on a 16 GB card.
+    """
+    repo = (repo or "").strip()
+    if not repo or "/" not in repo:
+        raise ValueError(
+            f"'{repo}' is not a Hugging Face repo id in owner/name form, "
+            "for example 'Qwen/Qwen2.5-3B-Instruct'."
+        )
+    if repo == TINY_BASE_TOKENIZER:
+        return ModelSpec("Tiny from scratch (~50M)", TINY_BASE_TOKENIZER, 0.05, False, is_tiny=True)
+
+    for label, info in MODELS.items():
+        if info.get("repo") == repo:
+            return resolve_spec(label)
+
+    qlora = True if params_b is None else params_b >= 2.0
+    label = repo.split("/")[-1]
+    return ModelSpec(label, repo, params_b, qlora, is_tiny=False)
+
+
 def resolve_spec(label: str, custom_repo: str = "", custom_params_b: float | None = None) -> ModelSpec:
     """Turn a picker choice into a concrete repo + precision plan."""
     if label not in MODELS:

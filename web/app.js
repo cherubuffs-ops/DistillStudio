@@ -12,19 +12,81 @@ async function loadSettings() {
   student.innerHTML = "";
   for (const name of data.students) {
     const option = document.createElement("option");
-    option.value = name;
+    option.value = JSON.stringify({ label: name, repo: "" });
     option.textContent = name;
     if (name === data.student) option.selected = true;
     student.appendChild(option);
   }
   document.getElementById("teacher-url").value = data.teacher_url;
   document.getElementById("teacher-model").value = data.teacher_model;
+  await loadInstalledModels();
+}
+
+async function loadInstalledModels() {
+  const student = document.getElementById("student");
+  const note = document.getElementById("student-note");
+  let data;
+  try {
+    data = await fetch("/api/models").then((r) => r.json());
+  } catch {
+    note.textContent = "Could not read the models installed on this PC.";
+    return;
+  }
+  const existing = new Set(
+    Array.from(student.options).map((o) => JSON.parse(o.value).repo)
+  );
+  const group = document.createElement("optgroup");
+  group.label = "Already on this PC (trains the original weights)";
+  for (const model of data.trainable || []) {
+    if (existing.has(model.repo)) continue;
+    const option = document.createElement("option");
+    option.value = JSON.stringify({ label: model.repo, repo: model.repo, params: model.params_b });
+    option.textContent = `${model.name} → ${model.repo}`;
+    group.appendChild(option);
+  }
+  if (group.children.length) student.appendChild(group);
+
+  const missing = data.unavailable || [];
+  if (missing.length) {
+    document.getElementById("unavailable-wrap").hidden = false;
+    const list = document.getElementById("unavailable");
+    list.innerHTML = "";
+    for (const model of missing) {
+      const item = document.createElement("li");
+      item.textContent = `${model.name}: ${model.note}`;
+      list.appendChild(item);
+    }
+  }
+  updateStudentNote();
+}
+
+function selectedStudent() {
+  const raw = document.getElementById("student").value;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { label: raw, repo: "" };
+  }
+}
+
+function updateStudentNote() {
+  const chosen = selectedStudent();
+  const note = document.getElementById("student-note");
+  const model = (chosen.label || "").toLowerCase();
+  const big = /3b|3\.1b|4b/.test(model);
+  note.textContent = chosen.repo
+    ? `Trains ${chosen.repo} from Hugging Face. A GGUF cannot be trained directly, so the original weights are used.`
+    : big
+      ? "3B and up uses 4-bit QLoRA. Expect a slower run and about 14 GB of video memory."
+      : "Small enough to train in full precision.";
 }
 
 function payload() {
+  const chosen = selectedStudent();
   return {
     topic: document.getElementById("topic").value.trim(),
-    student: document.getElementById("student").value,
+    student: chosen.label,
+    student_repo: chosen.repo || "",
     teacher_url: document.getElementById("teacher-url").value.trim(),
     teacher_model: document.getElementById("teacher-model").value.trim(),
     api_key: document.getElementById("api-key").value,
@@ -33,6 +95,8 @@ function payload() {
     preferences: document.getElementById("preferences").checked,
   };
 }
+
+document.getElementById("student").onchange = updateStudentNote;
 
 document.getElementById("to-models").onclick = () => {
   const topic = document.getElementById("topic").value.trim();
@@ -139,7 +203,44 @@ function renderResults(run) {
   loadAdapters();
 }
 
-document.getElementById("gear").onclick = () => document.getElementById("settings").showModal();
+document.getElementById("gear").onclick = async () => {
+  const data = await fetch("/api/settings").then((r) => r.json());
+  document.getElementById("set-url").value = data.teacher_url;
+  document.getElementById("set-model").value = data.teacher_model;
+  document.getElementById("set-key").value = "";
+  const prices = data.price_table || {};
+  const first = Object.keys(prices).find((key) => key !== "local") || "gpt-4o-mini";
+  const row = prices[first] || { prompt: 0, completion: 0 };
+  document.getElementById("set-price-name").value = first;
+  document.getElementById("set-price-in").value = row.prompt;
+  document.getElementById("set-price-out").value = row.completion;
+  document.getElementById("settings-msg").textContent = "";
+  document.getElementById("settings").showModal();
+};
+
+document.getElementById("save-settings").onclick = async () => {
+  const msg = document.getElementById("settings-msg");
+  const name = document.getElementById("set-price-name").value.trim();
+  const priceIn = Number(document.getElementById("set-price-in").value || 0);
+  const priceOut = Number(document.getElementById("set-price-out").value || 0);
+  if (name && (priceIn < 0 || priceOut < 0)) {
+    msg.textContent = "Prices cannot be negative.";
+    return;
+  }
+  msg.textContent = "Saving…";
+  const body = {
+    teacher_url: document.getElementById("set-url").value.trim(),
+    teacher_model: document.getElementById("set-model").value.trim(),
+    api_key: document.getElementById("set-key").value,
+    price_table: name ? { [name]: { prompt: priceIn, completion: priceOut } } : {},
+  };
+  const data = await fetch("/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }).then((r) => r.json());
+  msg.textContent = data.ok ? "Saved on this PC." : data.message;
+};
 
 async function loadAdapters() {
   const data = await fetch("/api/adapters").then((r) => r.json());

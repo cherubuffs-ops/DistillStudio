@@ -45,6 +45,7 @@ def _job():
 class RunRequest(BaseModel):
     topic: str
     student: str
+    student_repo: str = ""
     teacher_url: str = "http://127.0.0.1:1234/v1"
     teacher_model: str = ""
     api_key: str = ""
@@ -73,6 +74,77 @@ def index() -> FileResponse:
 @app.get("/api/settings")
 def settings() -> dict:
     return _public_settings()
+
+
+class SettingsUpdate(BaseModel):
+    teacher_url: str | None = None
+    teacher_model: str | None = None
+    api_key: str | None = None
+    price_table: dict[str, dict[str, float]] | None = None
+
+
+@app.post("/api/settings")
+def save_settings(body: SettingsUpdate) -> dict:
+    """
+    Save teacher settings and price rows.
+
+    The API key is only written when a new one is typed, so opening Settings
+    and pressing Save never wipes a key that was already stored.
+    """
+    updates: dict = {}
+    if body.teacher_url is not None:
+        url = body.teacher_url.strip()
+        if url and not url.startswith(("http://", "https://")):
+            return {"ok": False, "message": "The teacher address must start with http:// or https://."}
+        updates["coach_base_url"] = url
+    if body.teacher_model is not None:
+        updates["coach_model"] = body.teacher_model.strip()
+    if body.api_key:
+        updates["coach_api_key"] = body.api_key.strip()
+
+    if body.price_table:
+        table = dict(config.load_settings().get("price_table") or {})
+        for name, row in body.price_table.items():
+            clean = name.strip()
+            if not clean:
+                continue
+            prompt = float(row.get("prompt", 0) or 0)
+            completion = float(row.get("completion", 0) or 0)
+            if prompt < 0 or completion < 0:
+                return {"ok": False, "message": "Prices cannot be negative."}
+            table[clean] = {"prompt": prompt, "completion": completion}
+        updates["price_table"] = table
+
+    config.save_settings(updates)
+    return {"ok": True, "settings": _public_settings()}
+
+
+@app.get("/api/models")
+def models() -> dict:
+    """What this PC already has, and whether each one can be trained here."""
+    from easydistill import catalog
+
+    inventory = catalog.scan_all()
+    return {
+        "sources": inventory.sources,
+        "trainable": [
+            {
+                "name": m.name,
+                "source": m.source,
+                "params_b": m.params_b,
+                "repo": m.repo,
+                "note": m.note,
+                "size_gb": m.size_gb,
+            }
+            for m in inventory.trainable()
+        ],
+        "unavailable": [
+            {"name": m.name, "params_b": m.params_b, "note": m.note}
+            for m in inventory.models
+            if not m.trainable
+        ],
+        "max_trainable_b": catalog.MAX_TRAINABLE_B,
+    }
 
 
 @app.get("/api/gpu")
@@ -162,9 +234,15 @@ def start_run(body: RunRequest) -> dict:
             rounds=1,
             pairs_target=int(body.pairs),
             base_model=body.student,
+            base_repo=(body.student_repo or "").strip(),
             spend_cap_usd=float(body.cap_usd),
             use_preferences=bool(body.preferences),
         )
+        if cfg.base_repo:
+            # Fail here, with a readable message, rather than deep in training.
+            from easydistill import model as engine_model
+
+            engine_model.spec_from_repo(cfg.base_repo)
         job.start(cfg, teacher, [], teacher.model)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "message": str(exc)[:300]}

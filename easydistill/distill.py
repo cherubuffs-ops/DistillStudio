@@ -49,6 +49,9 @@ class RoundConfig:
     use_reference: bool = False
     use_preferences: bool = False
     base_model: str = "Qwen2.5-3B-Instruct"
+    # When set, trains this Hugging Face repo instead of a built-in picker choice.
+    base_repo: str = ""
+    base_params_b: float | None = None
     learning_rate: float = 1e-4
     epochs: float = 1.0
     spend_cap_usd: float = 2.0
@@ -114,6 +117,13 @@ def plan_run(saved: dict | None, topic: str, resume: bool) -> dict:
         "kept_rounds": 0,
         "resumed": False,
     }
+
+
+def student_spec(cfg: "RoundConfig") -> model.ModelSpec:
+    """One place that decides which student to train, honours base_repo."""
+    if (cfg.base_repo or "").strip():
+        return model.spec_from_repo(cfg.base_repo.strip(), cfg.base_params_b)
+    return model.resolve_spec(cfg.base_model)
 
 
 def should_keep(before: float, after: float, margin: float = 0.01) -> bool:
@@ -349,7 +359,7 @@ class DistillJob:
                 # ---- 2. score the current model ------------------------
                 st.phase = f"Round {st.round}: scoring current model"
                 st.message = st.phase
-                before = self._score(spec_label=cfg.base_model, items=items, teacher=teacher, adapter=st.best_adapter)
+                before = self._score(cfg, items=items, teacher=teacher, adapter=st.best_adapter)
                 st.last_score = before.topic_score
                 st.general_score = before.general_score
                 self._save()
@@ -384,7 +394,7 @@ class DistillJob:
                         )
                         return
                 after_report = self._score(
-                    spec_label=cfg.base_model, items=items, teacher=teacher, adapter=adapter
+                    cfg, items=items, teacher=teacher, adapter=adapter
                 )
                 after = after_report.topic_score
                 st.general_score = after_report.general_score
@@ -431,14 +441,14 @@ class DistillJob:
 
                     models_io.free_teacher_gpu(getattr(teacher, "base_url", ""))
                     model._clear_vram()
-                st.before_vs_after = self._compare(items, cfg.base_model, adapter)
+                st.before_vs_after = self._compare(items, cfg, adapter)
                 if cfg.use_preferences:
                     st.message = f"Round {st.round}: building preference pairs"
                     pref_adapter = self._preferences(cfg, teacher, local_teacher, adapter)
                     if pref_adapter:
                         st.message = f"Round {st.round}: scoring the preference model"
                         pref_report = self._score(
-                            spec_label=cfg.base_model,
+                            cfg,
                             items=items,
                             teacher=teacher,
                             adapter=pref_adapter,
@@ -480,14 +490,14 @@ class DistillJob:
             self._save()
 
     # -- helpers ----------------------------------------------------------
-    def _score(self, spec_label: str, items, teacher=None, adapter: str = "") -> evaluate.ScoreReport:
+    def _score(self, cfg: "RoundConfig", items, teacher=None, adapter: str = "") -> evaluate.ScoreReport:
         """
         Answer with the student, unload it, then let the teacher grade.
 
         The teacher process and the student cannot share the 16 GB card (§8.10).
         Grading happens only after the student weights are gone.
         """
-        spec = model.resolve_spec(spec_label)
+        spec = student_spec(cfg)
         use_qlora = spec.use_qlora or model.free_vram_gb() < 8.0
         model.CHAT.load(spec, adapter, qlora=use_qlora)
         replies: list[str] = []
@@ -503,7 +513,7 @@ class DistillJob:
         return evaluate.score_answers(items, replies, teacher=None)
 
     def _train(self, cfg: RoundConfig, chunks: list[dict], resume_adapter: str = "") -> str | None:
-        spec = model.resolve_spec(cfg.base_model)
+        spec = student_spec(cfg)
         job = model.TrainJob()
         try:
             job.start(
@@ -546,7 +556,7 @@ class DistillJob:
         if len(questions) < 5:
             return ""
 
-        spec = model.resolve_spec(cfg.base_model)
+        spec = student_spec(cfg)
         sample_path = preferences.pref_dir(topic) / "distill_samples.jsonl"
         answers: dict[str, list[str]] = {}
         if sample_path.exists():
@@ -606,14 +616,15 @@ class DistillJob:
 
         return dpo.train_pairs(topic, spec, cfg, log=lambda m: setattr(self.state, "message", m))
 
-    def _compare(self, items, spec_label: str, adapter: str) -> list[dict]:
+    def _compare(self, items, cfg: "RoundConfig", adapter: str) -> list[dict]:
         """Side-by-side answers for the first few items, before vs after."""
-        spec = model.resolve_spec(spec_label)
+        spec = student_spec(cfg)
         rows = []
         sample = items[:3]
         try:
             for label, adapter_path in (("before", ""), ("after", adapter)):
-                model.CHAT.load(spec, adapter_path)
+                qlora = spec.use_qlora or model.free_vram_gb() < 8.0
+                model.CHAT.load(spec, adapter_path, qlora=qlora)
                 for it in sample:
                     try:
                         ans = model.CHAT.reply(it.question, [], max_new_tokens=90)
