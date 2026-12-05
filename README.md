@@ -4,9 +4,9 @@
 
 # DistillStudio
 
-**DistillStudio (formerly EasyDistill)**
+**DistillStudio**
 
-**Overnight topic distillation for normies, with a before/after score.**
+**Overnight topic distillation for non-ML engineers, with a before/after score.**
 
 Pick a topic. Pick a small model to keep on your PC. Pick a teacher, set a dollar
 cap, click Start, and go to bed. In the morning you get a score from before the run
@@ -39,7 +39,7 @@ don't, and it refuses to tell you a model improved unless a fixed quiz proves it
 Nothing is sent to any server. The address above only exists on your machine.
 
 **Before your first run** you need a teacher. Install
-[LM Studio](https://lmstudio.ai), download a model around 7B to 14B, open its
+[LM Studio](https://lmstudio.ai), download a model around 7B to 14B (depending on how much VRAM you have), set the context window to about 8K tokens, open its
 **Developer** tab and start the local server (port 1234), then load the model. In
 DistillStudio, leave the teacher model box blank and press **Test teacher**.
 
@@ -50,12 +50,12 @@ DistillStudio, leave the teacher model box blank and press **Test teacher**.
 | OS | Windows 10 or 11 | Windows 11 (10.0.26200) |
 | GPU | NVIDIA with **12 GB** VRAM, CUDA 12.8+ | RTX 5070 Ti, 16 GB (Blackwell sm_120) |
 | RAM | 24 GB | 48 GB |
-| Disk | ~10 GB for the app, PyTorch, and one small model | |
+| Disk | ~10 GB for the app, PyTorch, and one small model. SSD strongly reccomended. | |
 | Python | 3.12 (the installer handles this) | 3.12.9 |
 | Teacher | LM Studio, Ollama, or any OpenAI-compatible API | LM Studio |
 
 RTX 50-series cards need a PyTorch build for CUDA 12.8 or newer; `setup.bat` installs
-that for you. A 1.5B to 4B student is the sweet spot: this project measured
+that for you. A 1.5B to 4B student is the sweet spot unless you have a 3090 or better: this project measured
 Qwen2.5-3B at **14.2 GB** peak VRAM and Qwen2.5-1.5B well under half that.
 
 ## Your student can be a model you already have
