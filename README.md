@@ -39,8 +39,9 @@ don't, and it refuses to tell you a model improved unless a fixed quiz proves it
 Nothing is sent to any server. The address above only exists on your machine.
 
 **Before your first run** you need a teacher. Install
-[LM Studio](https://lmstudio.ai), download a model around 7B to 14B (depending on how much VRAM you have), set the context window to about 8K tokens, open its
-**Developer** tab and start the local server (port 1234), then load the model. In
+[LM Studio](https://lmstudio.ai), download a model around 7B to 14B (depending on how
+much VRAM you have), set the context window to **4096** (see the next section), open
+its **Developer** tab and start the local server (port 1234), then load the model. In
 DistillStudio, leave the teacher model box blank and press **Test teacher**.
 
 ### How much context the teacher needs
@@ -50,9 +51,9 @@ work reliably; the app itself loads teachers at 4096.
 
 Context has to hold the prompt plus the whole reply in one window. The biggest prompt
 the app sends is about **1,000 tokens** (a topic, a subtopic, up to 20 questions to
-avoid repeating, and optional reference notes). The biggest reply it asks for is
-3,200 tokens, and a real 14-question reply ran to **1,979 tokens**. At a window of
-2048 the same reply was cut off mid-sentence, became unreadable JSON, and those
+avoid repeating, and optional reference notes). The biggest reply it will accept is
+**2,800 tokens**, and a real 14-question reply ran to **1,979 tokens**. At a window of
+2048 that same reply was cut off mid-sentence, became unreadable JSON, and all 14
 questions were lost; at 4096 it completed with room to spare.
 
 | Context | Result |
@@ -72,7 +73,7 @@ model, lower the context or pick a smaller teacher rather than increasing it.
 | OS | Windows 10 or 11 | Windows 11 (10.0.26200) |
 | GPU | NVIDIA with **12 GB** VRAM, CUDA 12.8+ | RTX 5070 Ti, 16 GB (Blackwell sm_120) |
 | RAM | 24 GB | 48 GB |
-| Disk | ~10 GB for the app, PyTorch, and one small model. SSD strongly reccomended. | |
+| Disk | ~10 GB for the app, PyTorch, and one small model. SSD strongly recommended. | |
 | Python | 3.12 (the installer handles this) | 3.12.9 |
 | Teacher | LM Studio, Ollama, or any OpenAI-compatible API | LM Studio |
 

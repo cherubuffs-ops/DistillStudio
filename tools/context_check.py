@@ -57,6 +57,16 @@ def main() -> int:
     # Guard the number in the README and the number in the code from drifting apart.
     readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
     check("README tells the user 4096", str(ctx) in readme, f"looking for {ctx}")
+    check(
+        "README does not still say 8K",
+        "8K tokens" not in readme and "8k tokens" not in readme,
+        "stale 8K instruction",
+    )
+    check(
+        "README quotes the reply cap the code uses",
+        f"{reply:,}" in readme,
+        f"looking for {reply:,}",
+    )
 
     # The prompt builders must not be able to exceed the measured worst case wildly.
     ref = "An orbit is an ellipse with the central body at one focus. " * 27
