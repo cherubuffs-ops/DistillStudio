@@ -713,7 +713,10 @@ def current_run() -> dict:
     # Prefer a job this process actually created. A record left as "running" by
     # an earlier process is reconciled at startup, but never trust it over a
     # live job here.
-    if job is not None and (job.running or job.state.history or job.state.complete):
+    #
+    # A finished job is only shown once. Serving it forever meant a deleted run
+    # kept appearing, and the screen could not be made to forget the last one.
+    if job is not None and job.running:
         state = job.state
         last = state.history[-1] if state.history else {}
         if state.running:
