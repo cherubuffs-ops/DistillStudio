@@ -17,7 +17,7 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from easydistill import library as L  # noqa: E402
+from distillstudio import library as L  # noqa: E402
 
 PROMPT = """Read the passage and write 3 question-and-answer pairs about it.
 Questions must be answerable only from the passage. Answers: complete sentences.

@@ -51,7 +51,7 @@ GUTENBERG_PICKS = [
     {"id": 2680, "title": "Meditations", "author": "Marcus Aurelius"},
 ]
 
-UA = "EasyDistill/0.1 (local fine-tuning app)"
+UA = "DistillStudio/0.1 (local fine-tuning app)"
 
 CHUNK_CHARS = 1200
 CHUNK_OVERLAP = 150
@@ -207,7 +207,7 @@ def extract_pdf(path: Path) -> str:
             raise ValueError(
                 f"'{path.name}' is a scanned PDF — {page_count} page(s) but only "
                 f"{len(text)} characters of real text, so there is almost nothing to read. "
-                f"EasyDistill needs PDFs with selectable text. (Open it and try "
+                f"DistillStudio needs PDFs with selectable text. (Open it and try "
                 f"highlighting a sentence: if you can't, it's a scan.)"
             )
         raise ValueError(

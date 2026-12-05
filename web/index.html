@@ -1,0 +1,385 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DistillStudio</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="mark">◆</span>
+      <strong>DistillStudio</strong>
+    </div>
+    <nav>
+      <button id="nav-new" class="tab active" type="button">New run</button>
+      <button id="nav-history" class="tab" type="button">History</button>
+    </nav>
+    <div class="hud" id="hud"><span class="dot" id="hud-dot"></span> GPU …</div>
+    <button id="gear" class="ghost" type="button">Settings</button>
+  </header>
+
+  <main>
+    <!-- ============ NEW RUN ============ -->
+    <div id="view-new">
+      <ol class="steps" id="stepbar">
+        <li data-step="topic" class="active"><span>1</span> Topic</li>
+        <li data-step="models"><span>2</span> Models</li>
+        <li data-step="cap"><span>3</span> Budget</li>
+        <li data-step="start"><span>4</span> Start</li>
+      </ol>
+
+      <section id="screen-topic" class="screen">
+        <h1>What should it learn overnight?</h1>
+        <p class="lede">Type any topic. A stronger model writes the lessons, and a small model learns them.</p>
+        <input id="topic" class="big" type="text" placeholder="medieval history, Python coding, algebra" autofocus />
+        <div class="chips" id="topic-chips">
+          <button type="button" class="chip">medieval history</button>
+          <button type="button" class="chip">Python coding</button>
+          <button type="button" class="chip">algebra</button>
+          <button type="button" class="chip">Roman Republic</button>
+          <button type="button" class="chip">cell biology</button>
+        </div>
+        <p id="topic-help" class="quiet"></p>
+        <div class="row">
+          <button id="to-models" class="primary" type="button">Next</button>
+        </div>
+      </section>
+
+      <section id="screen-models" class="screen" hidden>
+        <h1>Pick the student and the teacher</h1>
+        <div class="grid2">
+          <div class="card">
+            <h2>Student <span class="quiet">the small model that learns</span></h2>
+            <select id="student"></select>
+            <p id="student-summary" class="quiet small"></p>
+            <p id="student-note" class="quiet"></p>
+            <details id="unavailable-wrap" hidden>
+              <summary class="quiet">Models on this PC that cannot be trained here</summary>
+              <ul id="unavailable" class="quiet small"></ul>
+            </details>
+            <label class="tight">Or type a Hugging Face repo id
+              <input id="student-repo" type="text" placeholder="Qwen/Qwen2.5-1.5B-Instruct" />
+            </label>
+          </div>
+          <div class="card">
+            <h2>Teacher <span class="quiet">writes the questions and grades</span></h2>
+            <details class="help">
+              <summary>First time? How to get a free teacher</summary>
+              <ol class="small">
+                <li>Install <b>LM Studio</b> (free) and download any model around 7B to 14B.</li>
+                <li>In LM Studio, open the <b>Developer</b> tab and start the local server. The default port 1234 is what this box expects.</li>
+                <li>Load the model. Leave the name box below blank and DistillStudio will use whatever is loaded.</li>
+                <li>Use <b>Test teacher</b> below. If it says connected, you are ready.</li>
+              </ol>
+              <p class="small">
+                A stronger teacher gives a better quiz, but the score no longer depends on it
+                alone: answers are also marked against the exact facts the quiz asks for.
+              </p>
+            </details>
+            <label class="tight">Address
+              <input id="teacher-url" type="text" value="http://127.0.0.1:1234/v1" />
+            </label>
+            <label class="tight">Model name
+              <input id="teacher-model" type="text" placeholder="Leave blank to use whatever is loaded" />
+            </label>
+            <label class="tight">API key, only for a cloud teacher
+              <input id="api-key" type="password" placeholder="Stored on this PC, outside the project" />
+            </label>
+            <div class="row">
+              <button id="test-teacher" class="ghost small-btn" type="button">Test teacher</button>
+            </div>
+            <p id="teacher-msg" class="quiet"></p>
+          </div>
+        </div>
+        <div class="row split">
+          <button id="back-topic" class="ghost" type="button">Back</button>
+          <button id="to-cap" class="primary" type="button">Next</button>
+        </div>
+      </section>
+
+      <section id="screen-cap" class="screen" hidden>
+        <h1>Set a budget and options</h1>
+        <div class="grid2">
+          <div class="card">
+            <h2>Spending cap</h2>
+            <p class="quiet">A teacher on this PC costs $0. A cloud teacher stops before the next call would pass this cap.</p>
+            <input id="cap" class="big" type="number" min="0" step="0.5" value="2" />
+            <p id="estimate" class="quiet"></p>
+            <div id="price-box" hidden>
+              <p class="warn" id="price-msg"></p>
+              <div class="row">
+                <label class="tight">Price per 1M prompt tokens
+                  <input id="price-in" type="number" step="0.01" min="0" placeholder="0.00" />
+                </label>
+                <label class="tight">Price per 1M answer tokens
+                  <input id="price-out" type="number" step="0.01" min="0" placeholder="0.00" />
+                </label>
+              </div>
+              <p class="quiet small">Dollars. Check your provider's pricing page; a wrong number here only affects the estimate and the cap.</p>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Options</h2>
+            <label class="check"><input id="preferences" type="checkbox" /> Preference rounds <span class="quiet">(slower, often better)</span></label>
+            <label class="check"><input id="use-reference" type="checkbox" /> Use my books as reference notes</label>
+            <details>
+              <summary class="quiet">Advanced</summary>
+              <label class="tight">Rounds
+                <input id="rounds" type="number" min="1" max="12" value="1" />
+              </label>
+              <label class="tight">Epochs
+                <input id="epochs" type="number" min="0.2" max="5" step="0.2" value="1" />
+              </label>
+              <label class="tight">Learning rate
+                <input id="lr" type="number" step="0.00001" value="0.00002" />
+              </label>
+              <label class="tight">Questions to write
+                <input id="pairs" type="number" min="10" max="2000" step="10" value="200" />
+              </label>
+              <label class="check"><input id="skip-review" type="checkbox" /> Skip quiz review <span class="quiet">(for overnight runs)</span></label>
+            </details>
+          </div>
+        </div>
+        <div class="row split">
+          <button id="back-models" class="ghost" type="button">Back</button>
+          <button id="to-start" class="primary" type="button">Next</button>
+        </div>
+      </section>
+
+      <section id="screen-review" class="screen" hidden>
+        <div class="progress-head">
+          <div>
+            <p class="step">Check the quiz</p>
+            <h1>Review the quiz</h1>
+          </div>
+          <button id="review-skip" class="ghost" type="button">Skip review</button>
+        </div>
+        <p id="review-summary" class="lede"></p>
+        <p class="quiet small">
+          Questions marked <b>source-backed</b> have a link you can open. Ones marked
+          <b>unverified</b> were written by the teacher alone, so their score is a rough guide.
+          Delete anything that looks wrong, or add your own below.
+        </p>
+        <div id="review-list"></div>
+        <details>
+          <summary class="quiet">Add your own questions</summary>
+          <p class="quiet small">One per line: <code>question | answer</code>, and optionally <code>| fact one, fact two</code></p>
+          <textarea id="review-paste" rows="5" placeholder="Who was the first Byzantine emperor? | Constantine I | Constantine"></textarea>
+        </details>
+        <p id="review-msg" class="quiet"></p>
+        <div class="row split">
+          <button id="review-rewrite" class="ghost" type="button">Write a new quiz</button>
+          <button id="review-start" class="primary" type="button">Start training</button>
+        </div>
+      </section>
+
+      <section id="screen-start" class="screen" hidden>
+        <h1>Start the overnight run</h1>
+        <div class="card summary" id="summary"></div>
+        <p id="start-msg"></p>
+        <div class="row split">
+          <button id="back-cap" class="ghost" type="button">Back</button>
+          <button id="start" class="primary big-btn" type="button">Start overnight run</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- ============ PROGRESS ============ -->
+    <section id="screen-progress" class="screen" hidden>
+      <div class="progress-head">
+        <div>
+          <p class="step">Running</p>
+          <h1 id="progress-title">Working</h1>
+        </div>
+        <button id="stop" class="danger" type="button">Stop</button>
+      </div>
+      <p id="progress-msg" class="lede">Starting…</p>
+      <div class="meter"><span id="meter"></span></div>
+      <div class="stats">
+        <div><span>Round</span><strong id="stat-round">—</strong></div>
+        <div><span>Questions</span><strong id="stat-pairs">—</strong></div>
+        <div><span>Spent</span><strong id="stat-spent">—</strong></div>
+        <div><span>Best score</span><strong id="stat-score">—</strong></div>
+      </div>
+      <h2>Stages</h2>
+      <ul class="timeline" id="timeline"></ul>
+      <div class="card vram-card">
+        <div class="vram-head">
+          <h2>Video memory</h2>
+          <span class="quiet" id="vram-total">—</span>
+        </div>
+        <div class="vram-bar" id="vram-bar">
+          <span class="seg student" id="vram-student"></span>
+          <span class="seg teacher" id="vram-teacher"></span>
+          <span class="seg other" id="vram-other"></span>
+        </div>
+        <ul class="vram-legend">
+          <li><i class="dot student"></i> Student <b id="vram-student-gb">0.0 GB</b></li>
+          <li><i class="dot teacher"></i> Teacher <b id="vram-teacher-gb">0.0 GB</b></li>
+          <li><i class="dot other"></i> Desktop and other apps <b id="vram-other-gb">0.0 GB</b></li>
+          <li><i class="dot free"></i> Free <b id="vram-free-gb">0.0 GB</b></li>
+        </ul>
+        <p class="quiet small" id="vram-note"></p>
+      </div>
+      <div id="live-chart"></div>
+      <div class="scores" id="live-scores" hidden>
+        <div><span>Before</span><strong id="live-before">—</strong></div>
+        <div><span>After</span><strong id="live-after">—</strong></div>
+        <div><span>General</span><strong id="live-general">—</strong></div>
+      </div>
+    </section>
+
+    <!-- ============ RESULTS ============ -->
+    <section id="screen-results" class="screen" hidden>
+      <p class="step">Morning</p>
+      <h1>Before and after</h1>
+      <p id="results-topic" class="quiet"></p>
+      <div class="scores">
+        <div><span>Before</span><strong id="score-before">—</strong></div>
+        <div><span>After</span><strong id="score-after">—</strong></div>
+        <div><span>General</span><strong id="score-general">—</strong></div>
+      </div>
+      <p id="results-msg"></p>
+      <p id="results-split" class="quiet"></p>
+      <div id="results-chart"></div>
+      <div class="row">
+        <button id="again" class="ghost" type="button">New run</button>
+        <button id="back-history" class="ghost" type="button">All runs</button>
+      </div>
+      <h2>Answers side by side</h2>
+      <div id="answers"></div>
+      <h2>Check the grader</h2>
+      <p class="quiet small">Ten graded answers. Read each one and say whether you agree with the grade. This is saved with the run.</p>
+      <div id="spotcheck"></div>
+      <p id="spotcheck-msg" class="quiet"></p>
+      <h2>Take it into Ollama or LM Studio</h2>
+      <div class="card">
+        <label class="tight">Saved model
+          <select id="adapter"></select>
+        </label>
+        <div class="row">
+          <button id="export" class="primary" type="button">Export to GGUF</button>
+        </div>
+        <p id="export-msg" class="quiet"></p>
+      </div>
+    </section>
+
+    <!-- ============ HISTORY ============ -->
+    <section id="screen-history" class="screen" hidden>
+      <div class="progress-head">
+        <div>
+          <p class="step">Saved runs</p>
+          <h1>History</h1>
+        </div>
+        <button id="history-new" class="ghost" type="button">New run</button>
+      </div>
+      <p class="quiet">Every run is saved on this PC, including one that crashed or was stopped.</p>
+      <div id="history-list"></div>
+      <h2>My Models</h2>
+      <p class="quiet small">Each kept result becomes a model. Pick one as the student to teach it another topic without forgetting the first.</p>
+      <div id="model-tree"></div>
+    </section>
+  </main>
+
+  <dialog id="settings">
+    <form method="dialog">
+      <h2>Settings</h2>
+      <p class="quiet">API keys stay in your Windows user folder. This server only listens on this computer.</p>
+      <label>Teacher address
+        <input id="set-url" type="text" />
+      </label>
+      <label>Teacher model name
+        <input id="set-model" type="text" placeholder="Leave blank to use whatever is loaded" />
+      </label>
+      <label>Cloud API key
+        <input id="set-key" type="password" placeholder="Leave blank to keep the saved key" />
+      </label>
+      <hr class="rule" />
+      <h2>Student model</h2>
+      <p class="quiet small">The small model that gets trained. This is the same list as the run screen.</p>
+      <label class="tight">Default student
+        <select id="set-student"></select>
+      </label>
+      <p id="set-student-note" class="quiet small"></p>
+      <hr class="rule" />
+      <h2>Model prices</h2>
+      <p class="quiet small">
+        Dollars per <b>one million tokens</b>. A teacher on this PC is free. The cap is
+        checked before every call using these numbers, so they need to match your
+        provider's pricing page.
+      </p>
+      <p class="quiet small" id="prices-checked">Prices checked on December 5, 2026:</p>
+      <p class="quiet small" id="price-sources"></p>
+      <p class="tip small" id="price-disclaimer"></p>
+      <div id="price-list" class="price-list"></div>
+      <label class="tight">Model name (exactly as the teacher reports it)
+        <input id="set-price-name" type="text" placeholder="deepseek-flash" />
+      </label>
+      <div class="row">
+        <label class="tight">Input, $ per 1M tokens
+          <input id="set-price-in" type="number" step="0.01" min="0" placeholder="0.30" />
+        </label>
+        <label class="tight">Output, $ per 1M tokens
+          <input id="set-price-out" type="number" step="0.01" min="0" placeholder="1.20" />
+        </label>
+      </div>
+      <div class="row">
+        <button id="add-price" class="ghost small-btn" type="button">Save this price</button>
+        <button id="remove-price" class="ghost small-btn" type="button">Remove the name in the box</button>
+      </div>
+      <p id="price-msg" class="quiet small"></p>
+      <div class="row split">
+        <button value="close" class="ghost" type="submit">Close</button>
+        <button id="save-settings" class="primary" type="button">Save</button>
+      </div>
+      <p id="settings-msg" class="quiet"></p>
+      <hr class="rule" />
+      <h2>Fact sources</h2>
+      <p class="quiet small">Used once, when the quiz is written. Keys are checked against these; the teacher only fills in blanks.</p>
+      <label class="tight">Where to check answers
+        <select id="set-sources">
+          <option value="wikipedia">Wikipedia</option>
+          <option value="mixed">Wikipedia plus my sites and notes</option>
+          <option value="notes">My notes only</option>
+          <option value="off">Off (teacher only)</option>
+        </select>
+      </label>
+      <label class="tight">Extra wikis, one per line
+        <textarea id="set-sites" rows="2" placeholder="https://wiki.kerbalspaceprogram.com"></textarea>
+      </label>
+      <label class="tight">Folder of my notes (.txt, .md)
+        <input id="set-notes" type="text" placeholder="C:\Users\you\Documents\notes" />
+      </label>
+      <hr class="rule" />
+      <h2>Grader</h2>
+      <p class="quiet small">The grader only gives a verdict. The fact check still bounds it either way.</p>
+      <label class="tight">Who grades
+        <select id="set-grader">
+          <option value="same">Same as the teacher (default)</option>
+          <option value="separate">A separate model</option>
+        </select>
+      </label>
+      <div id="grader-box" hidden>
+        <label class="tight">Grader address
+          <input id="set-grader-url" type="text" placeholder="https://api.openai.com/v1" />
+        </label>
+        <label class="tight">Grader model
+          <input id="set-grader-model" type="text" placeholder="gpt-4o-mini" />
+        </label>
+        <label class="tight">Grader API key
+          <input id="set-grader-key" type="password" placeholder="Leave blank to keep the saved key" />
+        </label>
+      </div>
+      <hr class="rule" />
+      <h2>Disk space</h2>
+      <p class="quiet small" id="disk-msg">Reading…</p>
+      <div class="row">
+        <button id="cleanup" class="ghost small-btn" type="button">Remove leftover working copies</button>
+      </div>
+    </form>
+  </dialog>
+  <script src="/static/app.js"></script>
+</body>
+</html>

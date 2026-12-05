@@ -1,5 +1,5 @@
 r"""
-EasyDistill GPU gate.
+DistillStudio GPU gate.
 
 Purpose: prove PyTorch is using the RTX 5070 Ti (Blackwell, sm_120) with bf16
 before any training code is allowed to run. Returns exit code 1 on failure so
@@ -22,7 +22,7 @@ def main() -> int:
     import torch
 
     print("=" * 62)
-    print(" EasyDistill - GPU check")
+    print(" DistillStudio - GPU check")
     print("=" * 62)
 
     line("PyTorch version", torch.__version__)

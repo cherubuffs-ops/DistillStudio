@@ -5,6 +5,9 @@ accelerate==1.16.0
 datasets==3.6.0
 bitsandbytes==0.50.2
 gradio==5.50.0
+fastapi==0.163.2
+uvicorn==0.55.0
+starlette==0.52.1
 pypdf==7.2.0
 EbookLib==0.21
 beautifulsoup4==4.14.2
@@ -14,3 +17,12 @@ psutil==7.1.3
 safetensors==0.6.2
 sentencepiece==0.2.1
 protobuf==6.33.0
+gguf==0.19.0
+# Imported directly by distillstudio/sources.py to compute maths answer keys.
+sympy==1.14.0
+# Pinned so a fresh setup matches the version verified on this machine.
+# Newer releases break FastAPI's built-in telemetry, which is why telemetry is
+# also switched off in server/main.py.
+opentelemetry-api==1.45.3
+# Used directly by the Gradio screens (loss and score charts).
+pandas==2.3.3

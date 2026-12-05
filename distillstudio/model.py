@@ -27,9 +27,11 @@ from typing import Any, Callable
 from .config import (
     ADAPTER_DIR,
     BATCH_CANDIDATES,
+    LEGACY_MANIFEST_NAME,
     LORA_ALPHA,
     LORA_DROPOUT,
     LORA_R,
+    MANIFEST_NAME,
     MAX_SEQ_LEN,
     MODELS,
     RUN_DIR,
@@ -130,6 +132,33 @@ class ModelSpec:
     @property
     def is_custom(self) -> bool:
         return self.label == "Custom Hugging Face model"
+
+
+def spec_from_repo(repo: str, params_b: float | None = None) -> ModelSpec:
+    """
+    Build a spec for any Hugging Face repo id.
+
+    The label carries the parameter count when the catalog knows it, so the
+    batch-size probe still has a sane starting guess. Precision is decided the
+    same way as the Custom box: QLoRA above 2B, or whenever the size is unknown,
+    because that is the safe choice on a 16 GB card.
+    """
+    repo = (repo or "").strip()
+    if not repo or "/" not in repo:
+        raise ValueError(
+            f"'{repo}' is not a Hugging Face repo id in owner/name form, "
+            "for example 'Qwen/Qwen2.5-3B-Instruct'."
+        )
+    if repo == TINY_BASE_TOKENIZER:
+        return ModelSpec("Tiny from scratch (~50M)", TINY_BASE_TOKENIZER, 0.05, False, is_tiny=True)
+
+    for label, info in MODELS.items():
+        if info.get("repo") == repo:
+            return resolve_spec(label)
+
+    qlora = True if params_b is None else params_b >= 2.0
+    label = repo.split("/")[-1]
+    return ModelSpec(label, repo, params_b, qlora, is_tiny=False)
 
 
 def resolve_spec(label: str, custom_repo: str = "", custom_params_b: float | None = None) -> ModelSpec:
@@ -338,22 +367,27 @@ def build_qa_dataset(
     spec: ModelSpec,
     general_fraction: float = 0.30,
     general_limit: int = 4000,
+    topic: str = "",
 ) -> tuple[list[dict], dict]:
     """
-    Build an assistant-style training set: library Q&A plus general instructions.
+    Build an assistant-style training set: topic or library Q&A plus general instructions.
 
     Returns (rows, stats). This is the recommended path - it preserves the
     model's ability to answer questions instead of turning it into a book
-    continuation engine.
+    continuation engine. When topic is set, only that topic's questions are used.
     """
     from . import data_gen
 
-    pairs = data_gen.load_all_pairs()
+    topic = (topic or "").strip()
+    if topic:
+        pairs = data_gen.load_topic_pairs(topic)
+    else:
+        pairs = data_gen.load_all_pairs()
     general = data_gen.general_instruction_rows(limit=general_limit) if general_fraction > 0 else []
 
     if spec.is_tiny:
         # The tiny model has no chat template; train it on the answers as prose.
-        rows = [{"text": p.answer} for p in pairs]
+        rows = [{"text": data_gen.assistant_text(p)} for p in pairs]
         rows += [{"text": g["response"]} for g in general]
         random.shuffle(rows)
         stats = {"library": len(pairs), "general": len(general), "rows": len(rows), "mode": "qa-prose"}
@@ -379,6 +413,26 @@ def _to_hf_dataset(rows: list[dict]):
 
 # --- VRAM hard cap ----------------------------------------------------------
 _vram_cap_gb: float = 0.0
+
+
+def free_vram_gb() -> float:
+    """GPU memory no program is using right now."""
+    import torch
+
+    if not torch.cuda.is_available():
+        return 0.0
+    try:
+        import pynvml
+
+        pynvml.nvmlInit()
+        info = pynvml.nvmlDeviceGetMemoryInfo(pynvml.nvmlDeviceGetHandleByIndex(0))
+        return info.free / (1024**3)
+    except Exception:
+        try:
+            free, _total = torch.cuda.mem_get_info()
+            return free / (1024**3)
+        except Exception:
+            return 0.0
 
 
 def cap_vram_fraction(fraction: float = 0.94) -> str:
@@ -626,6 +680,7 @@ class TrainJob:
         resume_adapter: str = "",
         raw_text_mode: bool = False,
         general_fraction: float = 0.30,
+        topic: str = "",
     ) -> None:
         if self.state.running:
             raise RuntimeError("A training run is already in progress.")
@@ -635,7 +690,7 @@ class TrainJob:
             target=self._run,
             args=(
                 spec, chunks, epochs, lr, use_compile, sample_every_s,
-                resume_adapter, raw_text_mode, general_fraction,
+                resume_adapter, raw_text_mode, general_fraction, topic,
             ),
             daemon=True,
         )
@@ -655,7 +710,7 @@ class TrainJob:
 
     def _run(
         self, spec, chunks, epochs, lr, use_compile, sample_every_s,
-        resume_adapter, raw_text_mode, general_fraction,
+        resume_adapter, raw_text_mode, general_fraction, topic="",
     ) -> None:
         try:
             info = require_cuda()
@@ -671,7 +726,7 @@ class TrainJob:
             _clear_vram()
             self._plan_and_train(
                 spec, chunks, epochs, lr, use_compile, sample_every_s,
-                resume_adapter, raw_text_mode, general_fraction,
+                resume_adapter, raw_text_mode, general_fraction, topic,
             )
         except Exception as exc:  # noqa: BLE001 - surfaced in the UI
             self.state.failed = True
@@ -683,7 +738,7 @@ class TrainJob:
 
     def _plan_and_train(
         self, spec, chunks, epochs, lr, use_compile, sample_every_s,
-        resume, raw_text_mode, general_fraction,
+        resume, raw_text_mode, general_fraction, topic="",
     ) -> None:
         """Try progressively safer settings until a run completes."""
         attempts: list[dict] = [
@@ -731,6 +786,7 @@ class TrainJob:
                     resume,
                     raw_text_mode,
                     general_fraction,
+                    topic,
                 )
             except Exception as exc:  # noqa: BLE001
                 last_error = str(exc)
@@ -763,6 +819,7 @@ class TrainJob:
         resume_adapter,
         raw_text_mode,
         general_fraction,
+        topic="",
     ) -> None:
         import torch
         from transformers import TrainerCallback
@@ -787,15 +844,23 @@ class TrainJob:
             )
             self._log(f"Raw text mode: {len(rows)} prose examples.")
         else:
-            rows, stats = build_qa_dataset(spec, general_fraction=general_fraction)
+            rows, stats = build_qa_dataset(
+                spec, general_fraction=general_fraction, topic=topic
+            )
             if not rows:
+                if (topic or "").strip():
+                    raise RuntimeError(
+                        f"No questions yet for “{topic.strip()}”. "
+                        "Generate them from the topic before training."
+                    )
                 raise RuntimeError(
                     "No Q&A data yet. Open the Distill tab and generate questions "
-                    "from your books first, or switch on 'Raw text mode' to train on "
+                    "from a topic first, or switch on 'Raw text mode' to train on "
                     "the prose directly."
                 )
+            source = f"topic “{topic.strip()}”" if (topic or "").strip() else "library"
             self.state.changes.append(
-                f"Q&A mode: {stats['library']} library answers + "
+                f"Q&A mode: {stats['library']} {source} answers + "
                 f"{stats['general']} general examples "
                 f"({stats['general'] / max(stats['rows'], 1):.0%} general)."
             )
@@ -810,8 +875,20 @@ class TrainJob:
         # Probing the bare model measures a much heavier job than real
         # training: without LoRA, PyTorch builds gradients for all 1.5B
         # parameters. Wrapping first means the measurement matches the work.
-        self._log("Attaching LoRA adapters...")
-        model = _attach_lora(model, spec)
+        resume_path = Path(resume_adapter) if resume_adapter else None
+        if resume_path is not None and resume_path.is_dir():
+            from peft import PeftModel, prepare_model_for_kbit_training
+
+            self._log("Continuing from the best saved adapter...")
+            quantized = bool(getattr(model, "is_quantized", False))
+            if quantized:
+                model = prepare_model_for_kbit_training(
+                    model, use_gradient_checkpointing=True
+                )
+            model = PeftModel.from_pretrained(model, str(resume_path), is_trainable=True)
+        else:
+            self._log("Attaching LoRA adapters...")
+            model = _attach_lora(model, spec)
 
         probe_len = realistic_seq_len(rows, tokenizer)
         if batch is None or grad_ckpt is None:
@@ -827,7 +904,11 @@ class TrainJob:
             grad_ckpt = measured_gc if grad_ckpt is None else grad_ckpt
             self.state.changes.append(
                 f"Batch size {batch} chosen for {probe_len}-token examples "
-                f"(the longest your library produces)."
+                + (
+                    f"(the longest this topic produces)."
+                    if (topic or "").strip()
+                    else "(the longest your library produces)."
+                )
             )
 
         self.state.batch_size = int(batch)
@@ -980,7 +1061,7 @@ class TrainJob:
             "final_loss": state.loss,
             "created": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
-        (out / "easydistill_manifest.json").write_text(
+        (out / MANIFEST_NAME).write_text(
             json.dumps(manifest, indent=2), encoding="utf-8"
         )
         state.adapter_path = str(out)
@@ -1046,15 +1127,36 @@ def _generate_sample(model, tokenizer, spec: ModelSpec, max_new_tokens: int = 90
 
 
 # --- Saved adapters ---------------------------------------------------------
+def adapter_manifest(adapter_path: str | Path) -> Path | None:
+    """
+    The manifest inside an adapter folder, under either its new or old name.
+
+    Existing adapters still use the old filename, so both are checked rather
+    than renaming files on disk.
+    """
+    folder = Path(adapter_path)
+    for name in (MANIFEST_NAME, LEGACY_MANIFEST_NAME):
+        candidate = folder / name
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def list_adapters() -> list[dict]:
     items = []
-    for manifest in sorted(ADAPTER_DIR.glob("*/easydistill_manifest.json")):
-        try:
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-            data["path"] = str(manifest.parent)
-            items.append(data)
-        except Exception:
-            continue
+    seen: set[str] = set()
+    for name in (MANIFEST_NAME, LEGACY_MANIFEST_NAME):
+        for manifest in sorted(ADAPTER_DIR.glob(f"*/{name}")):
+            folder = str(manifest.parent)
+            if folder in seen:
+                continue
+            seen.add(folder)
+            try:
+                data = json.loads(manifest.read_text(encoding="utf-8"))
+                data["path"] = folder
+                items.append(data)
+            except Exception:
+                continue
     items.sort(key=lambda d: d.get("created", ""), reverse=True)
     return items
 
@@ -1089,17 +1191,18 @@ class ChatModel:
         name = Path(self.adapter_path).name if self.adapter_path else "base model"
         return f"{self.spec.label} + {name}" if self.adapter_path else self.spec.label
 
-    def load(self, spec: ModelSpec, adapter_path: str = "") -> str:
+    def load(self, spec: ModelSpec, adapter_path: str = "", qlora: bool | None = None) -> str:
         import torch
         from peft import PeftModel
 
         require_cuda()
         with self._lock:
             self.unload()
-            qlora = spec.use_qlora
+            if qlora is None:
+                qlora = spec.use_qlora
             if adapter_path:
-                manifest = Path(adapter_path) / "easydistill_manifest.json"
-                if manifest.exists():
+                manifest = adapter_manifest(adapter_path)
+                if manifest is not None:
                     try:
                         qlora = bool(json.loads(manifest.read_text(encoding="utf-8")).get("qlora", qlora))
                     except Exception:
@@ -1127,7 +1230,13 @@ class ChatModel:
         self.adapter_path = ""
         _clear_vram()
 
-    def reply(self, message: str, history: list[dict], max_new_tokens: int = 320) -> str:
+    def reply(
+        self,
+        message: str,
+        history: list[dict],
+        max_new_tokens: int = 320,
+        deterministic: bool = False,
+    ) -> str:
         import torch
 
         if not self.loaded:
@@ -1157,15 +1266,28 @@ class ChatModel:
             ).to(self.model.device)
 
             with torch.no_grad():
-                out = self.model.generate(
-                    **inputs,
-                    max_new_tokens=max_new_tokens,
-                    do_sample=True,
-                    temperature=0.7,
-                    top_p=0.9,
-                    repetition_penalty=1.12,
-                    pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
-                )
+                # Scoring must be repeatable. Sampling at a fixed temperature
+                # made the same model score 61.8 and 66.0 on the same quiz,
+                # because the wording of every answer changed. Greedy decoding
+                # for the quiz keeps before/after differences about learning.
+                if deterministic:
+                    out = self.model.generate(
+                        **inputs,
+                        max_new_tokens=max_new_tokens,
+                        do_sample=False,
+                        repetition_penalty=1.12,
+                        pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
+                    )
+                else:
+                    out = self.model.generate(
+                        **inputs,
+                        max_new_tokens=max_new_tokens,
+                        do_sample=True,
+                        temperature=0.7,
+                        top_p=0.9,
+                        repetition_penalty=1.12,
+                        pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
+                    )
             new_tokens = out[0][inputs["input_ids"].shape[-1]:]
             return self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
 
