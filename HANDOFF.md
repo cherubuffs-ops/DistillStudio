@@ -233,6 +233,34 @@ computed.
 Runs that "made the model worse" were often the learning rate, not the data. Check
 4.12 before trusting a bad score.
 
+### 4.21 "Teacher" means *this run's* teacher
+The video-memory panel used to label any model sitting in LM Studio as "Teacher — on
+the card now". With a cloud teacher that was simply false: the run showed 6.10 GB of
+"teacher" on a run that never loaded one, because a Qwen model had been left loaded
+from unrelated testing. `gpu.set_teacher_kind(local)` now records what kind of
+teacher the run has, and a cloud run reports those bytes as
+`idle_lmstudio_gb` instead, with the grey "Windows and your other apps" slice
+reduced to match so the numbers still add up. The kind is stored on the run record
+and restored on restart, because the live flag is module state and is lost when the
+server restarts. `tools/vram_attribution_check.py` locks all of it.
+
+### 4.22 A long step must report a number, not just a name
+"Preference rounds" covered three separate long steps (the student sampling answers,
+the teacher comparing them, a short DPO pass) and reported nothing in between, so
+the screen looked hung for minutes. Every long loop now calls `_set_progress(done,
+total, label)`, which rewrites the message as
+`Round 1: scoring the new model · 42 of 204 answers`, and the page shows a live
+counter plus a bar scaled by the real fraction. Notes:
+- **Never call `_save()` per answer.** It shells out to LM Studio and rewrites files;
+  the live event stream already reads this state in memory once a second.
+- **Keep progress lines out of `stages`.** They are a live number, not a stage; the
+  `_save_record` guard skips any message with `progress_total` set, otherwise the
+  timeline fills with one line per answer.
+- **Strip the progress suffix before matching a stage name.** The suffix made every
+  counting message fall through to a generic "Working"; it is removed by its own
+  shape (`· 42 of 204 answers`) rather than by splitting on `·`, because some real
+  stage text ("42 of 204 questions · writing Delta-V...") contains the same separator.
+
 ---
 
 ## 5. Project Gutenberg

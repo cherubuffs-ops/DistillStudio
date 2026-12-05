@@ -572,13 +572,23 @@ def judge_score_details(teacher, item: TestItem, reply: str, budget=None) -> tup
     }
 
 
-def score_answers(items: list[TestItem], replies: list[str], teacher, budget=None) -> ScoreReport:
+def score_answers(
+    items: list[TestItem],
+    replies: list[str],
+    teacher,
+    budget=None,
+    on_progress=None,
+) -> ScoreReport:
     """
     Score prepared answers. The student model must already be unloaded.
 
     Topic items and the general-ability slice are reported separately.
     Open topic items combine an objective fact count with the teacher's verdict.
     Short items are checked exactly, with no model involved.
+
+    `on_progress(done, total)` is called after each answer is graded. Grading a
+    couple of hundred answers one at a time by teacher took long enough that the
+    screen looked frozen, so the caller can show a live count.
     """
     topic_points: list[float] = []
     general_points: list[float] = []
@@ -586,7 +596,8 @@ def score_answers(items: list[TestItem], replies: list[str], teacher, budget=Non
     unverified_points: list[float] = []
     detail: list[dict] = []
     unscored = 0
-    for item, reply in zip(items, replies):
+    total = len(list(zip(items, replies)))
+    for index, (item, reply) in enumerate(zip(items, replies), start=1):
         checks: dict = {}
         points: float | None
         if item.method == "exact" or item.kind in {"short", "math", "general"} and item.method != "judge":
@@ -627,6 +638,12 @@ def score_answers(items: list[TestItem], replies: list[str], teacher, budget=Non
                 "checks": checks,
             }
         )
+        if on_progress is not None:
+            try:
+                on_progress(index, total)
+            except Exception:
+                # A broken callback must never break scoring.
+                pass
 
     def _avg(points: list[float]) -> float:
         if not points:

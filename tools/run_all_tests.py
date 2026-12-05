@@ -19,6 +19,8 @@ SUITES = [
     ("spend cap", "tools/budget_test.py"),
     ("my models", "tools/my_models_test.py"),
     ("teacher context", "tools/context_check.py"),
+    ("video memory attribution", "tools/vram_attribution_check.py"),
+    ("live progress", "tools/progress_check.py"),
 ]
 
 

@@ -304,10 +304,51 @@ def models() -> dict:
     }
 
 
+def _sync_teacher_kind() -> None:
+    """
+    Teach the GPU panel what kind of teacher the current run has.
+
+    The run sets this itself while it is live. After a restart the live flag is
+    gone, so restore it from the saved run; otherwise the panel would call a
+    stray LM Studio model "the teacher" until the next run started.
+
+    Records written before this existed have no flag and no URL, so fall back to
+    the teacher's name: a model that has a cloud price is not on this PC.
+    """
+    from distillstudio import gpu as gpu_mod
+    from distillstudio import runs
+
+    if gpu_mod.teacher_is_local is not None:
+        return
+    try:
+        latest = runs.latest() or {}
+    except Exception:
+        return
+    value = latest.get("teacher_is_local")
+    if value is not None:
+        gpu_mod.set_teacher_kind(bool(value))
+        return
+    url = str(latest.get("teacher_url") or "").lower()
+    if url:
+        gpu_mod.set_teacher_kind(
+            any(host in url for host in ("127.0.0.1", "localhost", "0.0.0.0"))
+        )
+        return
+    name = str(latest.get("teacher") or "").strip()
+    if name and name.lower() != "local":
+        from distillstudio.budget import is_priced
+
+        try:
+            gpu_mod.set_teacher_kind(not is_priced(name))
+        except Exception:
+            return
+
+
 @app.get("/api/gpu")
 def gpu() -> dict:
     from distillstudio.gpu import vram_split
 
+    _sync_teacher_kind()
     sample = GPU.sample()
     split = vram_split()
     return {
@@ -663,6 +704,11 @@ def current_run() -> dict:
                 "stages": state.stages,
                 "history": state.history,
                 "error": state.stopped_reason[:400],
+                # Fine-grained progress inside a long step, so the screen can
+                # show a number climbing instead of one static line.
+                "progress_done": state.progress_done,
+                "progress_total": state.progress_total,
+                "progress_label": state.progress_label,
             }
         }
     latest = runs.latest()
@@ -780,6 +826,7 @@ def events() -> StreamingResponse:
     def stream():
         import time
 
+        _sync_teacher_kind()
         while True:
             sample = GPU.sample()
             payload = {

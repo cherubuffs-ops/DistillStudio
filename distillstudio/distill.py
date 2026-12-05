@@ -110,6 +110,12 @@ class DistillState:
     history: list[dict] = field(default_factory=list)
     stopped_reason: str = ""
     before_vs_after: list[dict] = field(default_factory=list)
+    # Fine-grained progress inside a long step ("grading answer 42 of 204").
+    # Without this the screen sat on one line for minutes with no way to tell
+    # work from a hang.
+    progress_done: int = 0
+    progress_total: int = 0
+    progress_label: str = ""
 
 
 def plan_run(saved: dict | None, topic: str, resume: bool) -> dict:
@@ -148,6 +154,18 @@ def plan_run(saved: dict | None, topic: str, resume: bool) -> dict:
         "kept_rounds": 0,
         "resumed": False,
     }
+
+
+def _teacher_is_local(teacher, price_model: str = "") -> bool:
+    """
+    True when this run's teacher runs on this PC.
+
+    Decided by the address, not the model name: testing the name made every
+    local run look remote, so the teacher was never unloaded before training and
+    the two competed for the card. A price of "local" is the other signal.
+    """
+    url = str(getattr(teacher, "base_url", "") or "").lower()
+    return any(host in url for host in ("127.0.0.1", "localhost", "0.0.0.0")) or price_model == "local"
 
 
 def _teacher_usage_gb(teacher) -> float:
@@ -262,8 +280,14 @@ class DistillJob:
         st = self.state
         last = st.history[-1] if st.history else {}
         # Remember each distinct stage once, so a reopened page can show the
-        # whole timeline instead of only the current line.
-        if st.message and (not st.stages or st.stages[-1] != st.message):
+        # whole timeline instead of only the current line. Progress counters are
+        # skipped: "42 of 204 graded" is a live number, not a stage, and would
+        # otherwise fill the whole list with one line per answer.
+        if (
+            st.message
+            and not st.progress_total
+            and (not st.stages or st.stages[-1] != st.message)
+        ):
             if len(st.stages) < 40:
                 st.stages.append(st.message)
         record.update(
@@ -359,6 +383,11 @@ class DistillJob:
             "student": cfg.base_repo or cfg.base_model,
             "student_label": cfg.base_model,
             "teacher": getattr(teacher, "model", "") or ("none" if teacher is None else ""),
+            # Whether that teacher runs on this PC. Stored with the run so the
+            # video-memory panel can still label things correctly after a page
+            # reload or a server restart, not only while a run is live.
+            "teacher_url": getattr(teacher, "base_url", "") or "",
+            "teacher_is_local": _teacher_is_local(teacher, teacher_price_model),
             "pairs_target": int(cfg.pairs_target),
             "rounds": int(cfg.rounds),
             "cap_usd": float(cfg.spend_cap_usd or 0),
@@ -390,13 +419,14 @@ class DistillJob:
     def _run(self, cfg, teacher, chunks, price_model) -> None:
         st = self.state
         # "Local" means the teacher runs on this PC, which is decided by the
-        # address, not the model name. Testing the name made every local run
-        # look remote, so the teacher was never unloaded before training and
-        # the two competed for the card.
-        teacher_url = str(getattr(teacher, "base_url", "") or "").lower()
-        local_teacher = any(host in teacher_url for host in ("127.0.0.1", "localhost", "0.0.0.0")) or (
-            price_model == "local"
-        )
+        # address, not the model name (see _teacher_is_local).
+        local_teacher = _teacher_is_local(teacher, price_model)
+        # Tell the video-memory panel which kind of teacher this run has, so a
+        # model left open in LM Studio is not labelled as this run's teacher when
+        # the run is actually talking to a cloud API.
+        from . import gpu as _gpu
+
+        _gpu.set_teacher_kind(local_teacher)
         try:
             from .budget import SpendLedger
 
@@ -788,6 +818,31 @@ class DistillJob:
                     record["status"] = "stopped"
 
     # -- helpers ----------------------------------------------------------
+    def _set_progress(self, done: int, total: int, label: str) -> None:
+        """
+        Record how far through a long step the run is.
+
+        The message is kept short and put in front of the same phase name, so
+        the screen can show "Round 1: scoring the new model · 42 of 204 answers"
+        and the number visibly climbs instead of one line sitting still.
+
+        Deliberately no save here. The live event stream reads this state in
+        memory once a second, and _save() shells out to LM Studio and rewrites
+        files, which is far too much to do once per graded answer.
+        """
+        st = self.state
+        st.progress_done = int(done)
+        st.progress_total = int(total)
+        st.progress_label = label
+        st.message = f"{st.phase} · {done} of {total} {label}"
+
+    def _clear_progress(self) -> None:
+        st = self.state
+        st.progress_done = 0
+        st.progress_total = 0
+        st.progress_label = ""
+        st.message = st.phase
+
     def _score(self, cfg: "RoundConfig", items, teacher=None, adapter: str = "") -> evaluate.ScoreReport:
         """
         Answer with the student, unload it, then let the teacher grade.
@@ -803,7 +858,9 @@ class DistillJob:
         record_student_vram(current_process_gb())
         replies: list[str] = []
         try:
-            for item in items:
+            total_items = max(1, len(items))
+            for answered, item in enumerate(items, start=1):
+                self._set_progress(answered, total_items, "answers")
                 # 512 tokens, not 180: a reasoned answer that gets cut off before
                 # it states a required fact would be marked wrong for no reason.
                 replies.append(
@@ -813,9 +870,16 @@ class DistillJob:
             model.CHAT.unload()
             model._clear_vram()
             clear_student_vram()
+        self._clear_progress()
         if teacher is not None and any(item.method == "judge" for item in items):
             ledger = getattr(self, "_ledger", None)
-            report = evaluate.score_answers(items, replies, teacher, budget=ledger)
+            report = evaluate.score_answers(
+                items,
+                replies,
+                teacher,
+                budget=ledger,
+                on_progress=lambda done, total: self._set_progress(done, total, "graded"),
+            )
             if ledger is not None:
                 self.state.spent_usd = ledger.spent
             return report
@@ -932,11 +996,16 @@ class DistillJob:
 
         from . import preferences
 
+        st = self.state
         topic = (cfg.topic or "").strip()
         if not topic:
             return ""
         questions = [p.question for p in data_gen.load_topic_pairs(topic)][:40]
         if len(questions) < 5:
+            st.message = (
+                f"Round {st.round}: only {len(questions)} questions are available, so the "
+                "preference stage needs at least 5 and was skipped"
+            )
             return ""
 
         spec = student_spec(cfg)
@@ -953,11 +1022,14 @@ class DistillJob:
 
         todo = [q for q in questions if len(answers.get(q, [])) < 2]
         if todo:
+            st.phase = f"Round {st.round}: letting the student answer for the preference pairs"
             use_qlora = spec.use_qlora or model.free_vram_gb() < 8.0
             model.CHAT.load(spec, adapter, qlora=use_qlora)
             try:
                 with sample_path.open("a", encoding="utf-8") as handle:
-                    for question in todo:
+                    total = len(todo)
+                    for done, question in enumerate(todo, start=1):
+                        self._set_progress(done, total, "questions sampled")
                         two = [
                             model.CHAT.reply(question, [], max_new_tokens=90),
                             model.CHAT.reply(question, [], max_new_tokens=90),
@@ -968,25 +1040,38 @@ class DistillJob:
             finally:
                 model.CHAT.unload()
                 model._clear_vram()
+            self._clear_progress()
 
         # Student is unloaded; bring the teacher back to rank.
         if local_teacher:
             from . import models_io
 
+            st.phase = f"Round {st.round}: reloading the teacher to compare answers"
+            st.message = st.phase
             ok, _detail = models_io.load_local_teacher(getattr(teacher, "model", ""))
             if not ok:
+                st.message = (
+                    f"Round {st.round}: the teacher could not be reloaded, so the "
+                    "preference stage was skipped"
+                )
                 return ""
 
         made = 0
-        for question in questions:
+        st.phase = f"Round {st.round}: asking the teacher which answers are better"
+        rankable = [q for q in questions if len(answers.get(q, [])) >= 2]
+        for done, question in enumerate(rankable, start=1):
+            self._set_progress(done, max(1, len(rankable)), "answers compared")
             pair_answers = answers.get(question, [])
-            if len(pair_answers) < 2:
-                continue
             pair = preferences.rank_pair(teacher, question, pair_answers[0], pair_answers[1])
             if pair:
                 preferences.append_pair(topic, pair)
                 made += 1
+        self._clear_progress()
         if made == 0:
+            st.message = (
+                f"Round {st.round}: the teacher preferred no answer over the other, "
+                "so the preference stage was skipped"
+            )
             return ""
 
         if local_teacher:
@@ -997,7 +1082,11 @@ class DistillJob:
 
         from . import dpo
 
-        return dpo.train_pairs(topic, spec, cfg, log=lambda m: setattr(self.state, "message", m))
+        st.phase = f"Round {st.round}: short preference training pass"
+        st.message = f"{st.phase} ({made} pairs, a few steps)"
+        result = dpo.train_pairs(topic, spec, cfg, log=lambda m: setattr(self.state, "message", m))
+        self._clear_progress()
+        return result
 
     def _compare(self, items, cfg: "RoundConfig", adapter: str) -> list[dict]:
         """Side-by-side answers for the first few items, before vs after."""

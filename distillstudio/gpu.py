@@ -128,6 +128,11 @@ class VramSplit:
     student_active: bool = False
     teacher_active: bool = False
     source: str = ""
+    # A model sitting in LM Studio that this run is NOT using (its teacher is a
+    # cloud API). It is real memory, but calling it "the teacher" was a lie: the
+    # run never loads it, never talks to it, and it is not why the card is busy.
+    idle_lmstudio_gb: float = 0.0
+    teacher_is_local: bool | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -139,6 +144,8 @@ class VramSplit:
             "student_active": self.student_active,
             "teacher_active": self.teacher_active,
             "source": self.source,
+            "idle_lmstudio_gb": round(self.idle_lmstudio_gb, 2),
+            "teacher_is_local": self.teacher_is_local,
         }
 
 
@@ -146,6 +153,16 @@ class VramSplit:
 # the server can read it without touching the job object.
 LAST_STUDENT_GB = 0.0
 LAST_TEACHER_GB = 0.0
+
+# Whether the teacher the run is using lives on this PC. None means "not told
+# yet", which keeps the old behaviour of inferring it from LM Studio.
+teacher_is_local: bool | None = None
+
+
+def set_teacher_kind(is_local: bool | None) -> None:
+    """Tell the GPU panel whether this run's teacher is local, cloud, or unknown."""
+    global teacher_is_local
+    teacher_is_local = is_local
 
 
 def record_student_vram(gb: float) -> None:
@@ -196,6 +213,11 @@ def vram_split(student_active: bool | None = None, teacher_active: bool | None =
     measured figure is still the best answer for how much that side needs. The
     flags tell the screen whether it is on the card right now, and when they are
     not given they are inferred from what is actually holding memory.
+
+    "teacher" means *this run's* teacher. A cloud run has none, so a model left
+    sitting in LM Studio is reported separately as idle rather than counted as
+    the teacher the run is using. Before the run says which kind of teacher it
+    has (None), the old behaviour is kept.
     """
     used, total = _device_used_gb()
     student = LAST_STUDENT_GB
@@ -210,6 +232,20 @@ def vram_split(student_active: bool | None = None, teacher_active: bool | None =
             teacher_active = bool(models_io.loaded_local_models())
         except Exception:
             teacher_active = False
+
+    idle = 0.0
+    if teacher_is_local is False:
+        # This run's teacher is a cloud API, so it is never on this card. If
+        # LM Studio happens to hold a model, that is someone else's session and
+        # must not be counted or labelled as this run's teacher.
+        try:
+            from . import models_io
+
+            idle = models_io.teacher_resident_gb("")
+        except Exception:
+            idle = 0.0
+        teacher = 0.0
+        teacher_active = False
 
     # If the teacher is on the card but this process has not measured it yet
     # (a fresh server), ask LM Studio directly rather than reporting zero.
@@ -240,6 +276,8 @@ def vram_split(student_active: bool | None = None, teacher_active: bool | None =
         student_active=bool(student_active),
         teacher_active=bool(teacher_active),
         source=source,
+        idle_lmstudio_gb=idle,
+        teacher_is_local=teacher_is_local,
     )
 
 

@@ -463,20 +463,27 @@ const STAGE_LABELS = [
   [/loading the teacher/i, "Loading the teacher"],
   [/quiz/i, "Writing the held-out quiz"],
   [/planning|subtopic/i, "Planning the topic"],
-  [/questions|writing/i, "Writing questions"],
-  [/scoring current/i, "Scoring the starting model"],
+  [/letting the student answer/i, "Letting the student answer"],
+  [/writing questions|questions ·/i, "Writing questions"],
+  [/scoring current|scoring the starting/i, "Scoring the starting model"],
   [/freeing|teacher loaded/i, "Freeing video memory"],
+  [/compare answers|which answers|reloading the teacher/i, "Comparing student answers"],
+  [/short preference|building preference|preference training|preference pairs/i, "Preference training"],
+  [/scoring the preference|scoring (the )?new/i, "Scoring the new model"],
   [/training/i, "Training"],
-  [/scoring new/i, "Scoring the new model"],
-  [/preference/i, "Preference rounds"],
   [/done|finished/i, "Done"],
 ];
 
 function stageName(message) {
   // The old pushStage helper is gone; the timeline now comes from the stages
   // the server records, which survives a page reload.
+  // A progress suffix (" · 42 of 204 answers") must not stop a stage matching,
+  // or a run that reports counts would drop back to a generic "Working". The
+  // suffix is stripped by its own shape, not by splitting on the separator,
+  // because some real stage text contains the same separator.
+  const text = String(message || "").replace(/\s*·\s*\d+ of \d+ \S+.*$/, "");
   for (const [pattern, label] of STAGE_LABELS) {
-    if (pattern.test(message || "")) return label;
+    if (pattern.test(text)) return label;
   }
   return "Working";
 }
@@ -508,9 +515,26 @@ function renderProgress(run) {
     });
   }
 
+  // A step that reports real counts gets a real bar: the round's own share of
+  // the run, scaled by how far through the step it is. Otherwise fall back to
+  // the old "roughly a third of the way through a round" guess.
   const topics = Math.max(1, run.rounds || 1);
-  const fraction = Math.min(1, (Number(run.round || 0) + 0.35) / topics);
+  const done = Number(run.progress_done || 0);
+  const total = Number(run.progress_total || 0);
+  const roundFraction = Math.min(1, (Number(run.round || 0) + 0.35) / topics);
+  let fraction = roundFraction;
+  let label = "";
+  if (total > 0) {
+    const inside = Math.max(0, Math.min(1, done / total));
+    fraction = Math.min(1, ((Number(run.round || 1) - 1) + inside) / topics);
+    label = `${done} of ${total} ${run.progress_label || ""}`.trim();
+  }
   $("meter").style.width = `${Math.round(fraction * 100)}%`;
+  const counter = $("progress-count");
+  if (counter) {
+    counter.textContent = label;
+    counter.hidden = !label;
+  }
   $("live-chart").innerHTML = scoreChart(run.history || []);
 
   if (run.before != null && Number(run.before) > 0 && run.after != null) {
@@ -1029,6 +1053,23 @@ function renderVram(split, gpuUsed, gpuTotal) {
   const teacherLabel = split.teacher_active ? "on the card now" : "at rest";
   $("vram-student-gb").textContent = `${student.toFixed(2)} GB · ${studentLabel}`;
   $("vram-teacher-gb").textContent = `${teacher.toFixed(2)} GB · ${teacherLabel}`;
+
+  // A cloud teacher is never on this card. A model left open in LM Studio is
+  // real memory use, but it belongs to something else, so say that plainly
+  // instead of labelling it "Teacher" and confusing whoever is watching.
+  if (split.teacher_is_local === false) {
+    const idle = Number(split.idle_lmstudio_gb || 0);
+    $("vram-teacher").style.width = pct(idle);
+    $("vram-other").style.width = pct(Math.max(0, other - idle));
+    // The grey segment must not claim the idle model's bytes as Windows use.
+    $("vram-other-gb").textContent = `${Math.max(0, other - idle).toFixed(2)} GB`;
+    $("vram-teacher-gb").textContent = idle > 0 ? `${idle.toFixed(2)} GB · idle in LM Studio` : "none · cloud teacher";
+    note.textContent =
+      idle > 0
+        ? `This run's teacher is a cloud API, so it never uses your card. The ${idle.toFixed(2)} GB marked "idle in LM Studio" is a model left loaded from something else — unload it in LM Studio if you want the memory back.`
+        : "This run's teacher is a cloud API, so it never uses your card. Everything shown is Windows, the student while it runs, and your other apps.";
+    return;
+  }
 
   if (student > 0 && teacher > 0) {
     note.textContent =
