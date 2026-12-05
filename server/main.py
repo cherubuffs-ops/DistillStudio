@@ -320,8 +320,8 @@ def test_teacher(body: RunRequest) -> dict:
                 return {
                     "ok": False,
                     "message": (
-                        "The teacher answered but has no models loaded. In LM Studio, load a "
-                        "model first, then try again."
+                        "LM Studio is running but no model is loaded. Load one, then press "
+                        "Test again. (Ollama users: run 'ollama serve' and pull a model first.)"
                     ),
                 }
             teacher = Teacher(body.teacher_url, found[0], body.api_key, timeout=20.0)
@@ -343,10 +343,23 @@ def test_teacher(body: RunRequest) -> dict:
                     "reasoning model it may be spending its budget on hidden thinking."
                 ),
             }
+        speed = teacher.tokens_per_second
+        tip = ""
+        if 0 < speed < 20:
+            tip = (
+                f" This is slow ({speed:.0f} tokens/sec). Lower the context length to about "
+                "8192 in LM Studio, or pick a smaller teacher. A 1,000-question run may take hours."
+            )
         return {
             "ok": True,
             "model": teacher.model,
-            "message": f"Connected to {teacher.model}. It said: {content[:40]} ({finish}).{note}",
+            "base_url": teacher.base_url,
+            "speed": round(speed, 1),
+            "slow": 0 < speed < 20,
+            "message": (
+                f"Connected to {teacher.model}. It said: {content[:40]} ({finish}), "
+                f"at about {speed:.0f} tokens/sec.{note}{tip}"
+            ),
         }
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "message": friendly_teacher_error(exc, body.teacher_url)}
@@ -373,12 +386,12 @@ def start_run(body: RunRequest) -> dict:
         from easydistill.data_gen import Teacher
         from easydistill.distill import RoundConfig
 
-        teacher = Teacher(body.teacher_url, body.teacher_model, body.api_key)
+        teacher = Teacher(body.teacher_url, body.teacher_model, body.api_key, timeout=600.0)
         if not body.teacher_model.strip():
             found = teacher.list_models()
             if not found:
                 return {"ok": False, "message": "The teacher did not list any models. Open LM Studio or name a cloud model."}
-            teacher = Teacher(body.teacher_url, found[0], body.api_key)
+            teacher = Teacher(body.teacher_url, found[0], body.api_key, timeout=600.0)
         # A cloud teacher with no price row would spend outside the cap.
         from easydistill.budget import is_priced
 

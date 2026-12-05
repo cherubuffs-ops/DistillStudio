@@ -151,17 +151,39 @@ class TeacherReply:
     completion_tokens: int = 0
 
 
+def normalize_teacher_url(url: str) -> str:
+    """
+    Make a teacher address usable without Marcus having to know about /v1.
+
+    People type "http://127.0.0.1:1234" because that is what LM Studio shows.
+    The OpenAI-compatible endpoint lives at /v1, so add it when it is missing.
+    """
+    text = (url or "").strip().rstrip("/")
+    if not text:
+        return text
+    if not text.startswith(("http://", "https://")):
+        text = "http://" + text
+    lowered = text.lower()
+    if "/v1" in lowered or lowered.endswith("/v1/"):
+        return text
+    # Some servers expose /api or another path already; leave those alone.
+    if re.search(r"/(api|openai|compatible)(/|$)", lowered):
+        return text
+    return text + "/v1"
+
+
 class Teacher:
     """OpenAI-compatible client with the quirks of reasoning models handled."""
 
     def __init__(self, base_url: str, model: str, api_key: str = "", timeout: float = 180.0) -> None:
         from openai import OpenAI
 
-        self.base_url = base_url.rstrip("/")
+        self.base_url = normalize_teacher_url(base_url)
         self.model = model
         # Filled in by ask_full so callers using ask() can still bill the call.
         self.last_prompt_tokens = 0
         self.last_completion_tokens = 0
+        self.last_seconds = 0.0
         self._client = OpenAI(
             base_url=self.base_url,
             api_key=api_key or "not-needed",
@@ -197,32 +219,92 @@ class Teacher:
         max_tokens: int = 1600,
         temperature: float = 0.8,
         system: str | None = None,
+        stream: bool = True,
     ) -> TeacherReply:
-        resp = self._client.chat.completions.create(
-            model=self.model,
-            messages=[
+        """
+        One completion. Streamed by default so a slow local model is not cut
+        off mid-reply, which happened with a plain timeout.
+        """
+        started = time.perf_counter()
+        if stream:
+            reply = self._ask_streamed(prompt, max_tokens, temperature, system, started)
+            if reply is not None:
+                return reply
+            # A server that cannot stream falls back to a normal call.
+        return self._ask_plain(prompt, max_tokens, temperature, system, started)
+
+    def _payload(self, prompt: str, max_tokens: int, temperature: float, system: str | None) -> dict:
+        return {
+            "model": self.model,
+            "messages": [
                 {"role": "system", "content": system or SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
-            temperature=temperature,
-            top_p=0.95,
-            max_tokens=max_tokens,
-            extra_body={"reasoning_effort": "none"},
-        )
-        choice = resp.choices[0]
-        usage = getattr(resp, "usage", None)
-        prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-        completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
-        # Remembered so callers that use ask() can still bill the call without
-        # changing the two-value return they already rely on.
+            "temperature": temperature,
+            "top_p": 0.95,
+            "max_tokens": max_tokens,
+            "extra_body": {"reasoning_effort": "none"},
+        }
+
+    def _finish(self, content: str, finish: str, prompt_tokens: int, completion_tokens: int, started: float) -> TeacherReply:
         self.last_prompt_tokens = prompt_tokens
         self.last_completion_tokens = completion_tokens
+        self.last_seconds = time.perf_counter() - started
         return TeacherReply(
-            content=(choice.message.content or "").strip(),
-            finish_reason=(choice.finish_reason or ""),
+            content=(content or "").strip(),
+            finish_reason=(finish or ""),
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
         )
+
+    def _ask_streamed(self, prompt, max_tokens, temperature, system, started) -> TeacherReply | None:
+        try:
+            stream = self._client.chat.completions.create(
+                stream=True, stream_options={"include_usage": True},
+                **self._payload(prompt, max_tokens, temperature, system),
+            )
+            parts: list[str] = []
+            finish = ""
+            prompt_tokens = 0
+            completion_tokens = 0
+            for chunk in stream:
+                usage = getattr(chunk, "usage", None)
+                if usage is not None:
+                    prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or prompt_tokens)
+                    completion_tokens = int(getattr(usage, "completion_tokens", 0) or completion_tokens)
+                for choice in getattr(chunk, "choices", []) or []:
+                    delta = getattr(choice, "delta", None)
+                    text = getattr(delta, "content", None) if delta else None
+                    if text:
+                        parts.append(text)
+                    if getattr(choice, "finish_reason", None):
+                        finish = choice.finish_reason
+            if not parts and not finish:
+                return None
+            return self._finish("".join(parts), finish, prompt_tokens, completion_tokens, started)
+        except Exception:
+            return None
+
+    def _ask_plain(self, prompt, max_tokens, temperature, system, started) -> TeacherReply:
+        resp = self._client.chat.completions.create(
+            **self._payload(prompt, max_tokens, temperature, system)
+        )
+        choice = resp.choices[0]
+        usage = getattr(resp, "usage", None)
+        return self._finish(
+            choice.message.content or "",
+            choice.finish_reason or "",
+            int(getattr(usage, "prompt_tokens", 0) or 0),
+            int(getattr(usage, "completion_tokens", 0) or 0),
+            started,
+        )
+
+    @property
+    def tokens_per_second(self) -> float:
+        """Rough speed of the last call, for the 'this is slow' tip."""
+        if self.last_seconds <= 0 or self.last_completion_tokens <= 0:
+            return 0.0
+        return self.last_completion_tokens / self.last_seconds
 
 
 # --- Generation job ---------------------------------------------------------

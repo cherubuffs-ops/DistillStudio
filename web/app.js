@@ -257,13 +257,19 @@ $("price-out").onchange = saveUnknownPrice;
 $("test-teacher").onclick = async () => {
   const msg = $("teacher-msg");
   msg.textContent = "Checking the teacher…";
+  msg.className = "quiet";
   const data = await fetch("/api/teacher/test", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload()),
   }).then((r) => r.json());
   msg.textContent = data.message;
-  if (data.ok && data.model) $("teacher-model").value = data.model;
+  msg.className = data.ok ? "quiet" : "warn";
+  if (data.ok && data.model) {
+    $("teacher-model").value = data.model;
+    // Show the address that actually works, so a missing /v1 is not a mystery.
+    if (data.base_url) $("teacher-url").value = data.base_url;
+  }
 };
 
 // ---------------------------------------------------------------- start
