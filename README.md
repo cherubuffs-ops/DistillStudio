@@ -43,6 +43,28 @@ Nothing is sent to any server. The address above only exists on your machine.
 **Developer** tab and start the local server (port 1234), then load the model. In
 DistillStudio, leave the teacher model box blank and press **Test teacher**.
 
+### How much context the teacher needs
+
+Set LM Studio's context length to **4096**. That is the smallest value measured to
+work reliably; the app itself loads teachers at 4096.
+
+Context has to hold the prompt plus the whole reply in one window. The biggest prompt
+the app sends is about **1,000 tokens** (a topic, a subtopic, up to 20 questions to
+avoid repeating, and optional reference notes). The biggest reply it asks for is
+3,200 tokens, and a real 14-question reply ran to **1,979 tokens**. At a window of
+2048 the same reply was cut off mid-sentence, became unreadable JSON, and those
+questions were lost; at 4096 it completed with room to spare.
+
+| Context | Result |
+|---|---|
+| 2048 | Too small: long replies get cut off and are thrown away |
+| **4096** | **Works. Recommended minimum** |
+| 8192 or more | Fine if you have VRAM to spare, but not needed |
+
+Larger context costs VRAM, which on a 16 GB card is the difference between the
+teacher loading comfortably and not loading at all. If LM Studio refuses to load the
+model, lower the context or pick a smaller teacher rather than increasing it.
+
 ## What you need
 
 | | Minimum | Tested on |

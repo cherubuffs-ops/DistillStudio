@@ -175,9 +175,16 @@ generate with the teacher, free the card, train, then reload the teacher to grad
 
 ### 4.11 Load the teacher with headroom
 `lms load --gpu max` lets the teacher hold 15.5 of 15.9 GB and leaves it no room for
-its own long generations; a quiz request then stalls indefinitely. Use
-`--gpu 0.78 --context-length 8192` (7.9 GB used, 8.1 GB free, 21.6 s for a 962-token
-reply).
+its own long generations; a quiz request then stalls indefinitely. Load with
+`--gpu 0.78 --context-length 4096` (7.9 GB used, 8.1 GB free).
+
+**The context window has to hold prompt plus reply.** The largest prompt the app
+sends measures about 1,000 tokens with a real Qwen tokenizer; a real 14-question
+reply ran to 1,979 output tokens. At 2048 the same reply was cut off mid-sentence,
+became unreadable JSON, and every question in it was lost. At 4096 it finished with
+room to spare. The reply budget is therefore capped at 2,800, not 3,200, so the
+worst case (1,000 + 2,800) stays inside 4,096. `tools/context_check.py` fails if
+either number drifts out of step, including the number quoted in the README.
 
 ### 4.12 The learning rate that looks reasonable is too high
 On 40–120 question datasets, 1.5B improves at **2e-5** and collapses at 5e-5 or

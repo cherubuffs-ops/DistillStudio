@@ -955,7 +955,7 @@ def _call_pairs_with_retry(
     """
     try:
         batch, reason = _ask_pairs(
-            teacher, topic, subtopic, count, reference, avoid, seen, max_tokens=3200, budget=budget
+            teacher, topic, subtopic, count, reference, avoid, seen, max_tokens=2800, budget=budget
         )
     except Exception as exc:  # noqa: BLE001
         batch, reason = None, str(exc)[:160]
@@ -973,7 +973,9 @@ def _call_pairs_with_retry(
             reference,
             avoid,
             seen,
-            max_tokens=3600,
+            # The retry asks for fewer questions, so it must not ask for a bigger
+            # reply than the first attempt; that would push past the window.
+            max_tokens=2800,
             budget=budget,
         )
     except Exception as exc:  # noqa: BLE001

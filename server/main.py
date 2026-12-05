@@ -393,9 +393,13 @@ def test_teacher(body: RunRequest) -> dict:
         speed = teacher.tokens_per_second
         tip = ""
         if 0 < speed < 20:
+            # 4096 is the smallest context measured to work. Advising a *lower*
+            # number here would break long replies, so the advice is to keep 4096
+            # and shrink the model or its context only if it will not load.
             tip = (
-                f" This is slow ({speed:.0f} tokens/sec). Lower the context length to about "
-                "8192 in LM Studio, or pick a smaller teacher. A 1,000-question run may take hours."
+                f" This is slow ({speed:.0f} tokens/sec). Keep the context at 4096 in "
+                "LM Studio; if the model will not fit, use a smaller teacher. A "
+                "1,000-question run may take hours."
             )
         return {
             "ok": True,

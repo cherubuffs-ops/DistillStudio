@@ -37,6 +37,21 @@ _TOOL_ROOTS = [
 
 CONVERTER = "convert_hf_to_gguf.py"
 
+# Context window for a local teacher.
+#
+# This is the smallest window measured to work, not a guess. The largest prompt the
+# app sends is about 1,000 tokens and the largest reply it asks for is 3,200; a real
+# 14-question reply used 1,979 output tokens. At 2048 that reply was cut off
+# mid-sentence, became unreadable JSON, and was thrown away; at 4096 it completed.
+# Raising a reply budget above 3,200 means this has to grow with it.
+TEACHER_CONTEXT_TOKENS = 4096
+# The reply budget has to leave room for the prompt inside that window. A prompt is
+# about 1,000 tokens at its largest, so 2,800 keeps the worst case inside 4,096 with
+# headroom. The largest reply actually observed was 1,979 tokens, so this is still
+# generous; asking for more than the window can hold just guarantees a truncated,
+# unparseable reply.
+MAX_TEACHER_REPLY_TOKENS = 2800
+
 
 @dataclass
 class ExportResult:
@@ -320,7 +335,7 @@ def load_local_teacher(model_name: str) -> tuple[bool, str]:
         _run([lms, "unload", "--all"], timeout=180)
 
     code, output = _run(
-        [lms, "load", model_name, "--gpu", "0.78", "--context-length", "8192", "-y"],
+        [lms, "load", model_name, "--gpu", "0.78", "--context-length", str(TEACHER_CONTEXT_TOKENS), "-y"],
         timeout=600,
     )
     loaded = "loaded successfully" in output.lower()
