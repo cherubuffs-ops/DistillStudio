@@ -21,6 +21,25 @@
     <button id="gear" class="ghost" type="button">Settings</button>
   </header>
 
+  <!-- Always-visible strip for whatever run is going, on every screen. Without
+       it the New run form looked idle while a run was actually in progress, and
+       pressing Start only produced "a run is already going" with no way to see
+       or control it. -->
+  <div class="runbar" id="runbar" hidden>
+    <span class="runbar-dot" id="runbar-dot"></span>
+    <button class="runbar-main" id="runbar-open" type="button" title="Open the run screen">
+      <span class="runbar-topic" id="runbar-topic">Run</span>
+      <span class="runbar-msg" id="runbar-msg"></span>
+    </button>
+    <div class="runbar-progress">
+      <span class="runbar-meter"><span id="runbar-meter"></span></span>
+      <span class="runbar-pct" id="runbar-pct">0%</span>
+    </div>
+    <span class="runbar-spent" id="runbar-spent"></span>
+    <button class="ghost small-btn" id="runbar-pause" type="button">Pause</button>
+    <button class="danger small-btn" id="runbar-stop" type="button">Abort</button>
+  </div>
+
   <main>
     <!-- ============ NEW RUN ============ -->
     <div id="view-new">

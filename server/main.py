@@ -710,6 +710,37 @@ def rewrite_quiz(topic: str) -> dict:
     return {"ok": True, "message": "The quiz was cleared. The next run writes a new one."}
 
 
+def _run_percent(
+    round_now: int,
+    total_rounds: int,
+    progress_done: int,
+    progress_total: int,
+    status: str,
+) -> int:
+    """
+    How far through the whole run, as 0-100.
+
+    Whole rounds count first; inside a round, a step that reports its own counts
+    ("22 of 40 answers") refines it. Without the inner counts the bar would jump
+    a whole round at a time and sit still for the ten minutes in between.
+    """
+    total = max(1, int(total_rounds or 1))
+    done_rounds = max(0, int(round_now or 0) - 1)
+    inside = 0.0
+    if progress_total and progress_total > 0:
+        inside = min(1.0, float(progress_done) / float(progress_total))
+    else:
+        # No counts for this step. Use a small fixed share rather than 0, so the
+        # bar does not sit still for the whole of a long uncounted stage like
+        # source grounding. It still only advances a little within the round.
+        inside = 0.25
+    fraction = min(1.0, (done_rounds + inside) / total)
+    if status in {"done", "stopped", "failed"}:
+        return 100 if status == "done" else int(round(fraction * 100))
+    # Never round a running job down to 0%: that reads as "not started".
+    return max(1, int(round(fraction * 100)))
+
+
 @app.get("/api/runs/current")
 def current_run() -> dict:
     """The live job if one exists, otherwise the most recent saved run."""
@@ -768,6 +799,17 @@ def current_run() -> dict:
                 "progress_done": state.progress_done,
                 "progress_total": state.progress_total,
                 "progress_label": state.progress_label,
+                # For the always-visible run bar: whether it is paused, and a
+                # single percentage computed here so the bar and the run screen
+                # can never disagree about how far along the run is.
+                "paused": bool(state.paused),
+                "percent": _run_percent(
+                    state.completed_rounds or state.round,
+                    state.total_rounds,
+                    state.progress_done,
+                    state.progress_total,
+                    status,
+                ),
             }
         }
     latest = runs.latest()
@@ -844,6 +886,26 @@ def stop_run() -> dict:
         return {"ok": False, "message": "Nothing is running."}
     job.stop()
     return {"ok": True, "message": "Stopping after the current step."}
+
+
+@app.post("/api/runs/pause")
+def pause_run() -> dict:
+    """Hold the run where it is. It keeps its place and resumes from there."""
+    job = _JOB
+    if job is None or not job.running:
+        return {"ok": False, "message": "Nothing is running."}
+    job.pause()
+    return {"ok": True, "message": "Paused. It will hold after the step in progress."}
+
+
+@app.post("/api/runs/resume")
+def resume_run() -> dict:
+    """Continue a paused run from exactly where it stopped."""
+    job = _JOB
+    if job is None or not job.running:
+        return {"ok": False, "message": "Nothing is running."}
+    job.resume()
+    return {"ok": True, "message": "Running again."}
 
 
 @app.get("/api/runs")

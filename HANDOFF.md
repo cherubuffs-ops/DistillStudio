@@ -383,6 +383,33 @@ drain back to baseline. 25 abrupt disconnects leave **zero** CloseWait sockets.
 `tools/event_stream_check.py` covers it; it needs a running server, so it is not part
 of `run_all_tests.py`.
 
+### 4.29 A running job has to be visible on every screen
+The New run form looked idle while a run was in progress. Pressing Start produced
+only "A run is already going" — no topic, no controls, no way to see it. That reads
+as a broken app rather than a busy one.
+
+There is now a sticky **run bar** under the header on every screen, shown whenever a
+run exists: the topic, what it is doing, a percentage, the spend, and **Pause/Resume**
+and **Abort**. Pressing it opens the run screen. A refused Start names the run and
+points at the bar instead of being a dead end.
+
+Two things worth remembering:
+- **Pause is cooperative**, not a thread kill. Long loops call `_wait_if_paused()`
+  between units of work (one answered question, one graded answer, one quiz batch),
+  so a pause lands within a step rather than mid teacher call. `stop()` clears the
+  pause flag, otherwise a stopped run would sit parked in the pause loop forever.
+- **Pause has to be in every long loop.** It was first wired into answering and
+  grading only; pausing during source grounding kept spending teacher calls behind
+  the user's back and then left the run at "Idle." It is now in `ensure_topic_test`,
+  `ground_quiz`, `answer_key_check` and `score_answers`.
+- **Resume restores the last real message.** `phase` is only set once per stage and
+  is still "Idle." during quiz writing, so resuming from phase alone showed "Idle."
+  on a run about to carry on. `_last_live_message` keeps the last real line.
+
+The percentage is computed once in `server/main.py::_run_percent`, so the bar and the
+run screen can never quote different numbers. `tools/run_bar_check.py` covers all of
+it, including the pause flag never being left set after a stop.
+
 ---
 
 ## 5. Project Gutenberg

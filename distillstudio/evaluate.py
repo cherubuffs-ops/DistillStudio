@@ -613,6 +613,7 @@ def score_answers(
     budget=None,
     on_progress=None,
     should_stop=None,
+    should_pause=None,
 ) -> ScoreReport:
     """
     Score prepared answers. The student model must already be unloaded.
@@ -628,6 +629,9 @@ def score_answers(
     `should_stop()` is checked before each answer. Grading was where Stop was
     least responsive: a 40-question quiz is 40 separate teacher calls, so the
     flag has to be honoured inside this loop, not only between stages.
+
+    `should_pause()` blocks until the run is resumed, so a pause also takes effect
+    between answers rather than after the whole quiz.
     """
     topic_points: list[float] = []
     general_points: list[float] = []
@@ -637,6 +641,8 @@ def score_answers(
     unscored = 0
     total = len(list(zip(items, replies)))
     for index, (item, reply) in enumerate(zip(items, replies), start=1):
+        if should_pause is not None:
+            should_pause()
         if should_stop is not None and should_stop():
             break
         checks: dict = {}
@@ -779,6 +785,7 @@ def ground_quiz(
     budget=None,
     log=None,
     should_stop=None,
+    should_pause=None,
 ) -> list[TestItem]:
     """
     Replace teacher-written keys with keys grounded in real sources.
@@ -790,6 +797,9 @@ def ground_quiz(
     `should_stop()` is checked before each item. This pass makes one source lookup
     and one teacher call per question, so a 40-question quiz is dozens of network
     round trips; without the check, Stop appeared to do nothing here.
+
+    `should_pause()` blocks between items, so a paused run does not keep spending
+    lookups and teacher calls behind the user's back.
     """
     from . import sources as src
     from .data_gen import _extract_json
@@ -797,6 +807,8 @@ def ground_quiz(
     log = log or (lambda _m: None)
     out: list[TestItem] = []
     for item in items:
+        if should_pause is not None:
+            should_pause()
         if should_stop is not None and should_stop():
             # Keep what has not been checked yet, so nothing is silently lost.
             out.append(item)
@@ -912,7 +924,13 @@ def ground_quiz(
     return out
 
 
-def answer_key_check(items: list[TestItem], teacher, budget=None, should_stop=None) -> list[TestItem]:
+def answer_key_check(
+    items: list[TestItem],
+    teacher,
+    budget=None,
+    should_stop=None,
+    should_pause=None,
+) -> list[TestItem]:
     """
     Ask the teacher every source-backed question again without showing the key.
 
@@ -921,6 +939,8 @@ def answer_key_check(items: list[TestItem], teacher, budget=None, should_stop=No
     a source of truth.
     """
     for item in items:
+        if should_pause is not None:
+            should_pause()
         if should_stop is not None and should_stop():
             break
         if item.group != "topic" or item.label != "source-backed":
@@ -965,6 +985,7 @@ def ensure_topic_test(
     n_short_round2: int = 4,
     budget=None,
     should_stop=None,
+    should_pause=None,
 ) -> list[TestItem]:
     """
     Create the held-out quiz once. Later calls return the same file.
@@ -1007,6 +1028,8 @@ def ensure_topic_test(
     for want_open, want_short in batches:
         # Writing the quiz is two teacher calls of up to 1,800 tokens each, so it
         # is one of the slowest single steps. Check the flag between batches.
+        if should_pause is not None:
+            should_pause()
         if should_stop is not None and should_stop():
             break
         prompt = (

@@ -23,6 +23,7 @@ SUITES = [
     ("live progress", "tools/progress_check.py"),
     ("exact answer marking", "tools/exact_match_check.py"),
     ("run isolation and stop", "tools/run_isolation_check.py"),
+    ("run bar and pause", "tools/run_bar_check.py"),
 ]
 
 

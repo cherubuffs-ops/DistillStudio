@@ -41,8 +41,106 @@ header {
   border-bottom: 1px solid var(--line);
 }
 
-.brand { display: flex; align-items: center; gap: 10px; font-size: 18px; }
-.mark { color: var(--accent-2); font-size: 14px; }
+/* ---------------------------------------------------------------- run bar */
+/* Sits under the sticky header on every screen while a run is going, so the run
+   is never invisible and Start is never a mystery. */
+.runbar {
+  position: sticky;
+  top: 61px;
+  z-index: 19;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 28px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(90deg, rgba(106, 169, 255, 0.14), rgba(139, 224, 194, 0.08));
+  backdrop-filter: blur(10px);
+  font-size: 13px;
+}
+.runbar[hidden] { display: none; }
+
+.runbar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--good);
+  flex: 0 0 auto;
+  animation: runbar-pulse 1.6s ease-in-out infinite;
+}
+.runbar-dot.paused { background: var(--warn); animation: none; }
+.runbar-dot.stopped { background: var(--bad); animation: none; }
+
+@keyframes runbar-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.runbar-main {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.runbar-main:hover .runbar-topic { text-decoration: underline; }
+.runbar-topic {
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 40ch;
+}
+.runbar-msg {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.runbar-progress { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.runbar-meter {
+  display: block;
+  width: 120px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.runbar-meter > span {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width 0.4s ease;
+}
+.runbar-pct {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  min-width: 4ch;
+  text-align: right;
+}
+.runbar-spent {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+.runbar .small-btn { padding: 4px 10px; font-size: 12px; }
+
+/* The bar is a strip, not a page; on a narrow window the extras drop away. */
+@media (max-width: 820px) {
+  .runbar-msg, .runbar-spent { display: none; }
+  .runbar-meter { width: 80px; }
+}
+
+.brand { display: flex; align-items: center; gap: 10px; font-size: 18px; }.mark { color: var(--accent-2); font-size: 14px; }
 /* The release number, so a user can say which version they are running. */
 .version {
   font-size: 12px;

@@ -349,11 +349,17 @@ $("start").onclick = async () => {
     body: JSON.stringify(payload()),
   }).then((r) => r.json());
   if (!data.ok) {
-    msg.textContent = data.message;
+    // A refusal almost always means another run is live. Name it, so the message
+    // is not a dead end; the bar above already shows it and can abort or pause.
+    const live = currentRun && currentRun.status === "running" ? currentRun : null;
+    msg.textContent = live
+      ? `“${live.topic}” is already going (${live.round}/${live.rounds || 1}). Use the bar at the top to pause or abort it, or press it to see the run.`
+      : data.message;
     return;
   }
   currentRun = data.run;
   currentRun.topic = payload().topic;
+  renderRunBar(currentRun);
   $("progress-title").textContent = payload().topic;
   $("progress-msg").textContent = data.run.message || "Starting…";
   $("timeline").innerHTML = "";
@@ -1000,6 +1006,113 @@ $("save-settings").onclick = async () => {
   msg.textContent = data.ok ? "Saved on this PC." : data.message;
 };
 
+// ---------------------------------------------------------------- run bar
+// A strip under the header that is present on every screen while a run exists,
+// so a run in progress is never invisible and Start is never a surprise.
+function renderRunBar(run) {
+  const bar = $("runbar");
+  if (!bar) return;
+  if (!run) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+
+  const status = run.status || "";
+  const paused = Boolean(run.paused);
+  const live = status === "running" || status === "queued";
+  const percent = Math.max(0, Math.min(100, Number(run.percent || 0)));
+
+  const dot = $("runbar-dot");
+  dot.className = "runbar-dot";
+  if (paused) dot.classList.add("paused");
+  else if (!live) dot.classList.add("stopped");
+
+  $("runbar-topic").textContent = run.topic || "Run";
+  // Say what it is doing, and never leave a live run with a blank line.
+  const where = run.round ? `Round ${run.round}/${run.rounds || 1}` : "";
+  let msg = run.message || "";
+  if (paused) msg = "Paused";
+  else if (status === "done") msg = "Finished";
+  else if (status === "stopped") msg = "Stopped";
+  else if (status === "failed") msg = "Failed";
+  $("runbar-msg").textContent = [where, msg].filter(Boolean).join(" · ");
+
+  $("runbar-meter").style.width = `${percent}%`;
+  $("runbar-pct").textContent = `${percent}%`;
+  $("runbar-spent").textContent =
+    run.spent_usd != null ? money(run.spent_usd) : "";
+
+  // Controls only mean something while it is actually going.
+  const pause = $("runbar-pause");
+  const stop = $("runbar-stop");
+  pause.hidden = !live;
+  stop.hidden = !live;
+  pause.textContent = paused ? "Resume" : "Pause";
+  pause.title = paused
+    ? "Carry on from exactly where it stopped"
+    : "Hold the run where it is; it keeps its place";
+  pause.disabled = false;
+  stop.disabled = false;
+}
+
+$("runbar-open").onclick = () => {
+  const run = currentRun;
+  if (!run) return;
+  // Finished runs open their results; anything else opens the live screen.
+  if (run.status === "done") {
+    renderResults(run);
+  } else if (run.status === "review") {
+    openReview();
+  } else {
+    showScreen("progress");
+    renderProgress(run);
+  }
+};
+
+$("runbar-pause").onclick = async () => {
+  const paused = Boolean(currentRun && currentRun.paused);
+  const path = paused ? "/api/runs/resume" : "/api/runs/pause";
+  const button = $("runbar-pause");
+  button.disabled = true;
+  try {
+    const data = await fetch(path, { method: "POST" }).then((r) => r.json());
+    if (!data.ok) {
+      // Nothing running any more; stop pretending otherwise.
+      button.hidden = true;
+      $("progress-msg").textContent = data.message || "";
+      return;
+    }
+    // The next event tick brings the real state; this just feels instant.
+    if (currentRun) currentRun.paused = !paused;
+    renderRunBar(currentRun);
+  } finally {
+    button.disabled = false;
+  }
+};
+
+$("runbar-stop").onclick = async () => {
+  const button = $("runbar-stop");
+  button.disabled = true;
+  button.textContent = "Stopping…";
+  try {
+    const data = await fetch("/api/runs/stop", { method: "POST" }).then((r) => r.json());
+    if (!data.ok) {
+      button.textContent = "Abort";
+      $("runbar-msg").textContent = data.message || "";
+      return;
+    }
+    $("runbar-msg").textContent = data.message || "Stopping…";
+    const stop = $("stop");
+    if (stop) stop.disabled = true;
+    const pm = $("progress-msg");
+    if (pm) pm.textContent = data.message || "";
+  } finally {
+    button.textContent = "Abort";
+    button.disabled = false;
+  }
+};
+
 // ---------------------------------------------------------------- live events
 const events = new EventSource("/api/events");
 events.onmessage = (event) => {
@@ -1017,6 +1130,7 @@ events.onmessage = (event) => {
   const run = data.run;
   if (!run) return;
   currentRun = run;
+  renderRunBar(run);
   const onProgress = !$("screen-progress").hidden;
   const onReview = !$("screen-review").hidden;
   const onResults = !$("screen-results").hidden;
@@ -1156,3 +1270,16 @@ function scoreChart(history, width = 640, height = 180) {
 // ---------------------------------------------------------------- boot
 loadSettings();
 showScreen("topic");
+// Ask once straight away so a run already in progress is visible immediately,
+// instead of appearing a second later when the first event arrives.
+fetch("/api/runs/current")
+  .then((r) => r.json())
+  .then((data) => {
+    if (data && data.run) {
+      currentRun = data.run;
+      renderRunBar(data.run);
+    }
+  })
+  .catch(() => {
+    // The event stream will fill the bar in when it connects.
+  });

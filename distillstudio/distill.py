@@ -116,6 +116,9 @@ class DistillState:
     progress_done: int = 0
     progress_total: int = 0
     progress_label: str = ""
+    # True while the user has paused the run. The worker is parked between units
+    # of work, not killed, so resuming continues from the same place.
+    paused: bool = False
 
 
 def plan_run(saved: dict | None, topic: str, resume: bool) -> dict:
@@ -215,15 +218,64 @@ class DistillJob:
         self.state = DistillState()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        # Pause is cooperative: long loops call _wait_if_paused() between units of
+        # work, so a pause takes effect after the answer or question in flight
+        # rather than killing a half-finished teacher call.
+        self._pause = threading.Event()
         self._lock = threading.Lock()
         self._consecutive = 0
         self._ledger = None
         self._record: dict = {}
         self._start_adapter = ""
+        # The last meaningful progress line, so Resume can restore it even when
+        # `phase` has not been set for the current stage.
+        self._last_live_message = ""
 
     @property
     def running(self) -> bool:
         return self.state.running
+
+    @property
+    def paused(self) -> bool:
+        return self._pause.is_set()
+
+    def pause(self) -> None:
+        """Ask the run to hold where it is. It resumes from the same place."""
+        self._pause.set()
+        self.state.paused = True
+        self.state.message = "Paused. Press Resume to carry on."
+
+    def resume(self) -> None:
+        """Let a paused run continue from exactly where it stopped."""
+        now = self.state
+        # Work out the line before clearing the flag, so _set_progress and the
+        # paused guards cannot race with it.
+        if now.progress_total and now.progress_label:
+            restored = f"{now.phase} · {now.progress_done} of {now.progress_total} {now.progress_label}"
+        else:
+            # phase is only set once per stage, and is still "Idle." during quiz
+            # writing, so fall back to the last real message rather than showing
+            # a stale "Idle." on a run that is about to carry on.
+            restored = now.phase if now.phase and now.phase != "Idle." else (
+                self._last_live_message or "Working..."
+            )
+        self._pause.clear()
+        now.paused = False
+        now.message = restored
+
+    def _wait_if_paused(self) -> None:
+        """
+        Block the worker while paused, without spinning.
+
+        Called between expensive units of work (an answered question, a graded
+        answer, a written batch). Waiting on the stop flag with a timeout means a
+        Stop still works immediately while the run is paused, instead of leaving
+        the worker asleep with no way out.
+        """
+        if not self._pause.is_set():
+            return
+        while self._pause.is_set() and not self._stop.is_set():
+            self._stop.wait(0.25)
 
     @property
     def stop_requested(self) -> bool:
@@ -238,6 +290,9 @@ class DistillJob:
 
     def stop(self) -> None:
         self._stop.set()
+        # A stopped run must not stay parked in the pause loop.
+        self._pause.clear()
+        self.state.paused = False
         self.state.message = "Stopping after this round..."
 
     def estimated_cost(self, pairs: int, model_name: str) -> float:
@@ -289,6 +344,10 @@ class DistillJob:
         if not record:
             return
         st = self.state
+        # Keep the last real progress line for Resume to restore. Pause notices
+        # and idle placeholders are not progress, so they are skipped.
+        if st.message and not st.paused and st.message != "Idle.":
+            self._last_live_message = st.message
         last = st.history[-1] if st.history else {}
         # Remember each distinct stage once, so a reopened page can show the
         # whole timeline instead of only the current line. Progress counters are
@@ -297,6 +356,7 @@ class DistillJob:
         if (
             st.message
             and not st.progress_total
+            and not st.paused
             and (not st.stages or st.stages[-1] != st.message)
         ):
             if len(st.stages) < 40:
@@ -488,6 +548,7 @@ class DistillJob:
                     rounds=int(cfg.rounds),
                     budget=ledger,
                     should_stop=self._stop.is_set,
+                    should_pause=self._wait_if_paused,
                 )
                 if local_teacher:
                     record_teacher_vram(_teacher_usage_gb(teacher))
@@ -512,6 +573,7 @@ class DistillJob:
                             budget=ledger,
                             log=lambda m: setattr(self.state, "message", m),
                             should_stop=self._stop.is_set,
+                            should_pause=self._wait_if_paused,
                         )
                         evaluate.save_topic_test(cfg.topic.strip(), items)
                     # A key check, so a question the teacher contradicts is caught
@@ -520,7 +582,11 @@ class DistillJob:
                     if ungrounded and not self._stop.is_set():
                         st.message = "Checking that the teacher agrees with its own keys..."
                         items = evaluate.answer_key_check(
-                            items, teacher, budget=ledger, should_stop=self._stop.is_set
+                            items,
+                            teacher,
+                            budget=ledger,
+                            should_stop=self._stop.is_set,
+                            should_pause=self._wait_if_paused,
                         )
                         evaluate.save_topic_test(cfg.topic.strip(), items)
 
@@ -873,14 +939,18 @@ class DistillJob:
         st.progress_done = int(done)
         st.progress_total = int(total)
         st.progress_label = label
-        st.message = f"{st.phase} · {done} of {total} {label}"
+        # Do not talk over the pause notice. The counts still update, so the bar
+        # keeps its percentage, but the line keeps saying it is paused.
+        if not st.paused:
+            st.message = f"{st.phase} · {done} of {total} {label}"
 
     def _clear_progress(self) -> None:
         st = self.state
         st.progress_done = 0
         st.progress_total = 0
         st.progress_label = ""
-        st.message = st.phase
+        if not st.paused:
+            st.message = st.phase
 
     def _score(self, cfg: "RoundConfig", items, teacher=None, adapter: str = "") -> evaluate.ScoreReport:
         """
@@ -899,10 +969,11 @@ class DistillJob:
         try:
             total_items = max(1, len(items))
             for answered, item in enumerate(items, start=1):
-                # Stop has to work here. This loop answers every quiz question,
-                # which took minutes on a 40-question quiz; ignoring the flag
-                # meant pressing Stop did nothing at all until it finished, so
-                # the screen looked hung and no new run could start.
+                # Pause and Stop have to work here. This loop answers every quiz
+                # question, which took minutes on a 40-question quiz; ignoring the
+                # flags meant pressing either button did nothing until it finished,
+                # so the screen looked hung and no new run could start.
+                self._wait_if_paused()
                 if self._stop.is_set():
                     break
                 self._set_progress(answered, total_items, "answers")
@@ -925,6 +996,7 @@ class DistillJob:
                 budget=ledger,
                 on_progress=lambda done, total: self._set_progress(done, total, "graded"),
                 should_stop=self._stop.is_set,
+                should_pause=self._wait_if_paused,
             )
             if ledger is not None:
                 self.state.spent_usd = ledger.spent
