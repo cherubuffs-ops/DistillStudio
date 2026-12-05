@@ -72,7 +72,8 @@ def _public_settings() -> dict:
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(WEB / "index.html")
+    # The page is served with no-store so an app update is picked up immediately.
+    return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/settings")
@@ -315,6 +316,7 @@ def current_run() -> dict:
                 "adapter": state.best_adapter,
                 "answers": state.before_vs_after[:6],
                 "stages": state.stages,
+                "history": state.history,
                 "error": state.stopped_reason[:400],
             }
         }
@@ -436,4 +438,16 @@ def export_tools() -> dict:
     return models_io.tools_status()
 
 
-app.mount("/static", StaticFiles(directory=WEB), name="static")
+class StaticNoCache(StaticFiles):
+    """Serve the UI files without caching, so an update is never masked."""
+
+    def is_not_modified(self, response_headers, request_headers) -> bool:  # noqa: ANN001
+        return False
+
+    async def get_response(self, path, scope):  # noqa: ANN001
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+
+app.mount("/static", StaticNoCache(directory=WEB), name="static")

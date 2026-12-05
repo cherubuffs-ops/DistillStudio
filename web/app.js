@@ -309,6 +309,7 @@ function renderProgress(run) {
   const topics = Math.max(1, run.rounds || 1);
   const fraction = Math.min(1, (Number(run.round || 0) + 0.35) / topics);
   $("meter").style.width = `${Math.round(fraction * 100)}%`;
+  $("live-chart").innerHTML = scoreChart(run.history || []);
 
   if (run.before != null && Number(run.before) > 0 && run.after != null) {
     $("live-scores").hidden = false;
@@ -334,6 +335,7 @@ function renderResults(run) {
 
   const box = $("answers");
   box.innerHTML = "";
+  $("results-chart").innerHTML = scoreChart(run.history || []);
   const rows = run.answers || [];
   const seen = new Set();
   for (const row of rows) {
@@ -527,6 +529,47 @@ function escapeHtml(text) {
   const div = document.createElement("div");
   div.textContent = text == null ? "" : String(text);
   return div.innerHTML;
+}
+
+// ---------------------------------------------------------------- score chart
+// A tiny SVG line chart. No chart library, because the app has to install
+// cleanly on a fresh Windows machine and every dependency is a risk.
+function scoreChart(history, width = 640, height = 180) {
+  const rows = (history || []).filter((row) => row && row.score != null);
+  if (!rows.length) return "";
+  const pad = { top: 18, right: 18, bottom: 26, left: 34 };
+  const innerW = width - pad.left - pad.right;
+  const innerH = height - pad.top - pad.bottom;
+  const values = rows.flatMap((row) => [Number(row.before ?? 0), Number(row.score ?? 0)]);
+  const max = Math.max(100, ...values);
+  const min = 0;
+  const x = (i) => pad.left + (rows.length === 1 ? innerW / 2 : (innerW * i) / (rows.length - 1));
+  const y = (v) => pad.top + innerH - ((Number(v) - min) / Math.max(1, max - min)) * innerH;
+
+  const beforePts = rows.map((row, i) => `${x(i)},${y(row.before ?? 0)}`).join(" ");
+  const afterPts = rows.map((row, i) => `${x(i)},${y(row.score ?? 0)}`).join(" ");
+  const dots = rows
+    .map(
+      (row, i) =>
+        `<circle cx="${x(i)}" cy="${y(row.score ?? 0)}" r="3.5" fill="${row.kept ? "#8be0c2" : "#f87171"}" />`
+    )
+    .join("");
+  const labels = rows
+    .map(
+      (row, i) =>
+        `<text x="${x(i)}" y="${height - 8}" fill="#93a1b3" font-size="11" text-anchor="middle">R${row.round ?? i + 1}</text>`
+    )
+    .join("");
+
+  return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" role="img" aria-label="Score by round">
+    <line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${height - pad.bottom}" stroke="#27323f" />
+    <line x1="${pad.left}" y1="${height - pad.bottom}" x2="${width - pad.right}" y2="${height - pad.bottom}" stroke="#27323f" />
+    <text x="4" y="${pad.top + 4}" fill="#93a1b3" font-size="11">${max}</text>
+    <text x="10" y="${height - pad.bottom}" fill="#93a1b3" font-size="11">0</text>
+    <polyline points="${beforePts}" fill="none" stroke="#93a1b3" stroke-width="2" stroke-dasharray="5 4" />
+    <polyline points="${afterPts}" fill="none" stroke="#6aa9ff" stroke-width="2.5" />
+    ${dots}${labels}
+  </svg>`;
 }
 
 // ---------------------------------------------------------------- boot
