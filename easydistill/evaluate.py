@@ -431,8 +431,11 @@ def save_topic_test(topic: str, items: list[TestItem]) -> None:
 def ensure_topic_test(
     topic: str,
     teacher,
-    n_open: int = 6,
-    n_short: int = 4,
+    n_open: int = 12,
+    n_short: int = 8,
+    rounds: int = 1,
+    n_open_round2: int = 6,
+    n_short_round2: int = 4,
 ) -> list[TestItem]:
     """
     Create the held-out quiz once. Later calls return the same file.
@@ -460,9 +463,16 @@ def ensure_topic_test(
     items: list[TestItem] = []
     seen: set[str] = set()
 
-    for attempt, (want_open, want_short) in enumerate(
-        ((n_open, n_short), (max(2, n_open // 2), max(2, n_short // 2)))
-    ):
+    # Ask for the quiz in two batches so a big quiz does not get truncated, and
+    # so a single bad reply cannot leave a 4-question quiz behind. A small quiz
+    # makes the score jump around by many points for no real reason.
+    wanted = max(2, int(rounds))
+    batches = [(n_open, n_short)]
+    if wanted > 1:
+        for _ in range(wanted - 1):
+            batches.append((n_open_round2, n_short_round2))
+
+    for want_open, want_short in batches:
         prompt = (
             HELD_OUT_PROMPT.replace("{topic}", topic)
             .replace("{avoid}", avoid)
@@ -471,15 +481,26 @@ def ensure_topic_test(
             .replace("{{", "{")
             .replace("}}", "}")
         )
-        try:
-            content, finish = teacher.ask(
-                prompt, max_tokens=1800, temperature=0.4, system=TOPIC_SYSTEM
-            )
-        except Exception:
-            if attempt == 0:
+        data = None
+        for attempt in range(2):
+            try:
+                content, finish = teacher.ask(
+                    prompt,
+                    max_tokens=1800 if attempt == 0 else 1200,
+                    temperature=0.4,
+                    system=TOPIC_SYSTEM,
+                )
+            except Exception:
                 continue
-            raise
-        data = None if (not content or finish == "length") else _extract_json(content)
+            if content and finish != "length":
+                data = _extract_json(content)
+                if isinstance(data, dict):
+                    break
+            # Retry once at a smaller size if the reply was cut off.
+            prompt = prompt.replace(
+                f"Write {want_open} open questions and {want_short} short questions.",
+                f"Write {max(2, want_open // 2)} open questions and {max(2, want_short // 2)} short questions.",
+            )
         if not isinstance(data, dict):
             continue
 
@@ -510,8 +531,6 @@ def ensure_topic_test(
         for raw in data.get("short") or []:
             if isinstance(raw, dict):
                 _add(raw, "short", "exact")
-        if len(items) >= 4:
-            break
 
     if not items:
         raise RuntimeError(
