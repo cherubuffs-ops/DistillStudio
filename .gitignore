@@ -223,7 +223,7 @@ __marimo__/
 .streamlit/secrets.toml
 
 # =============================================================================
-# EasyDistill — private data, weights, and secrets
+# DistillStudio — private data, weights, and secrets
 # The Python template above already ignores virtualenvs, .env, and *.log.
 # These extra rules keep this app's books, training runs, and API settings
 # off GitHub even if they land outside the usual folders.

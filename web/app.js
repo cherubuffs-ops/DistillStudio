@@ -1,4 +1,4 @@
-// EasyDistill front end. Plain JS, no build step, served from the local server.
+// DistillStudio front end. Plain JS, no build step, served from the local server.
 
 const SCREENS = ["topic", "models", "cap", "start", "review", "progress", "results", "history"];
 const STEP_ORDER = ["topic", "models", "cap", "start"];
@@ -879,7 +879,7 @@ async function loadDisk() {
   try {
     const data = await fetch("/api/disk").then((r) => r.json());
     msg.textContent =
-      `EasyDistill data uses ${data.data_gb} GB (exports ${data.exports_gb} GB, of which ` +
+      `DistillStudio data uses ${data.data_gb} GB (exports ${data.exports_gb} GB, of which ` +
       `${data.merged_gb} GB is throwaway merged copies; adapters ${data.adapters_gb} GB). ` +
       `${data.free_gb} GB free on this drive.`;
   } catch {
@@ -1007,7 +1007,7 @@ function renderVram(split, gpuUsed, gpuTotal) {
     note.textContent =
       "The student is the one on the card right now. The teacher is unloaded while this happens.";
   } else {
-    note.textContent = "Nothing from EasyDistill is on the card yet. Start a run to see the split.";
+    note.textContent = "Nothing from DistillStudio is on the card yet. Start a run to see the split.";
   }
 }
 

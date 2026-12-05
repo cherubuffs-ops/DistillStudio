@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from easydistill import my_models  # noqa: E402
+from distillstudio import my_models  # noqa: E402
 
 PASS, FAIL = "[ok]", "[FAIL]"
 failures = 0

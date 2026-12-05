@@ -1,14 +1,14 @@
 ﻿@echo off
-REM EasyDistill launcher. Double-click this file.
+REM DistillStudio launcher. Double-click this file.
 REM Runs the local server in this window and opens the app in your browser.
 REM Nothing is exposed to the network: the server listens on 127.0.0.1 only.
 setlocal
 cd /d "%~dp0"
-title EasyDistill
+title DistillStudio
 
 if not exist ".venv\Scripts\python.exe" (
     echo.
-    echo  EasyDistill is not installed yet.
+    echo  DistillStudio is not installed yet.
     echo  Double-click setup.bat first, then run this file.
     echo.
     pause
@@ -22,7 +22,7 @@ REM browser would show an older copy of the app while this window quietly fails.
 powershell -NoProfile -Command "try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:%PORT%/api/gpu' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { exit 3 } } catch { exit 0 }"
 if errorlevel 3 (
     echo.
-    echo  EasyDistill is already running at http://127.0.0.1:%PORT%
+    echo  DistillStudio is already running at http://127.0.0.1:%PORT%
     echo  Opening it now. If you changed the code, close the other window first.
     echo.
     start "" "http://127.0.0.1:%PORT%/"
@@ -31,7 +31,7 @@ if errorlevel 3 (
 )
 
 echo.
-echo  Starting EasyDistill...
+echo  Starting DistillStudio...
 echo  The app opens at http://127.0.0.1:%PORT%
 echo.
 echo  Keep this window open while you use the app.
@@ -45,5 +45,5 @@ REM The server runs in this window, so closing the window stops it.
 ".venv\Scripts\python.exe" -m uvicorn server.main:app --host 127.0.0.1 --port %PORT%
 
 echo.
-echo  EasyDistill has stopped.
+echo  DistillStudio has stopped.
 pause

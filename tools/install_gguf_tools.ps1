@@ -1,9 +1,15 @@
-# Install the llama.cpp tools EasyDistill uses to export a model to GGUF.
+﻿# Install the llama.cpp tools DistillStudio uses to export a model to GGUF.
 # Only the CPU build is needed: conversion and quantization do not use the GPU.
 # Safe to run twice; it skips anything already present.
 
 $ErrorActionPreference = "Stop"
-$root = Join-Path $env:USERPROFILE "EasyDistill-tools"
+$root = Join-Path $env:USERPROFILE "DistillStudio-tools"
+# If an older EasyDistill-tools folder is already there with the tools in it,
+# keep using it rather than downloading a second copy.
+$legacy = Join-Path $env:USERPROFILE "EasyDistill-tools"
+if ((Test-Path (Join-Path $legacy "convert_hf_to_gguf.py")) -and -not (Test-Path (Join-Path $root "convert_hf_to_gguf.py"))) {
+    $root = $legacy
+}
 $tag = "b12994"
 $asset = "llama-$tag-bin-win-cpu-x64.zip"
 $zip = Join-Path $root "llama-cpu.zip"

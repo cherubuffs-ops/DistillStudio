@@ -14,7 +14,7 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from easydistill import model as M  # noqa: E402
+from distillstudio import model as M  # noqa: E402
 
 
 def main() -> int:

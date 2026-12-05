@@ -1,8 +1,10 @@
-<p align="center">
-  <img src="web/screenshot.png" alt="EasyDistill start screen" width="760">
+﻿<p align="center">
+  <img src="web/screenshot.png" alt="DistillStudio start screen" width="760">
 </p>
 
-# EasyDistill
+# DistillStudio
+
+**DistillStudio (formerly EasyDistill)**
 
 **Overnight topic distillation for normies, with a before/after score.**
 
@@ -11,11 +13,11 @@ cap, click Start, and go to bed. In the morning you get a score from before the 
 and a score after it, the answers side by side, and a model file you can load in
 Ollama or LM Studio.
 
-Most fine-tuning tools assume you know what a LoRA rank is. EasyDistill assumes you
+Most fine-tuning tools assume you know what a LoRA rank is. DistillStudio assumes you
 don't, and it refuses to tell you a model improved unless a fixed quiz proves it.
 
 <p align="center">
-  <img src="web/screenshot-results.png" alt="EasyDistill results screen" width="760">
+  <img src="web/screenshot-results.png" alt="DistillStudio results screen" width="760">
 </p>
 
 ## Install, in three steps
@@ -26,7 +28,7 @@ don't, and it refuses to tell you a model improved unless a fixed quiz proves it
    a private Python and the CUDA build of PyTorch. The first time takes about
    6 minutes on a good connection. Re-running it later is safe and fast. It offers
    to put a shortcut on your desktop.
-3. Double-click **`EasyDistill.bat`** (or the desktop shortcut). Your browser opens
+3. Double-click **`Start-DistillStudio.bat`** (or the desktop shortcut). Your browser opens
    the app at `http://127.0.0.1:7861`.
 
 Nothing is sent to any server. The address above only exists on your machine.
@@ -48,7 +50,7 @@ VRAM, and 1.5B at well under half that.
 The student list includes the two built-in Qwen choices, **anything installed in
 LM Studio or Ollama**, and **any model you have trained here before**.
 
-A GGUF file cannot be trained, so EasyDistill finds the matching original weights on
+A GGUF file cannot be trained, so DistillStudio finds the matching original weights on
 Hugging Face and trains those instead. Models too big for your card are listed with
 the reason rather than quietly skipped, and an unrecognised model is refused instead
 of guessed at. You can also type any Hugging Face repo id.
@@ -68,7 +70,7 @@ tab shows the family tree.
 
 A cloud teacher is usually stronger, and it costs real money. Two things to know:
 
-- **Check the price box.** If EasyDistill does not recognise the model name, it asks
+- **Check the price box.** If DistillStudio does not recognise the model name, it asks
   you for the price per million tokens and refuses to start until you enter it. It
   will not guess zero, because a $2 cap that cannot see the price is not a cap.
 - **Follow each provider's terms.** Some providers restrict using their output to
@@ -103,7 +105,7 @@ This is the part that makes the app worth using:
 ### Why you can trust it even with a small teacher
 
 The teacher writing the quiz is usually a smallish local model, so it will
-occasionally misjudge an answer or write a weak question. EasyDistill is built with
+occasionally misjudge an answer or write a weak question. DistillStudio is built with
 that in mind rather than pretending otherwise:
 
 - **Keys are checked against real sources.** When the quiz is written, each question
@@ -184,7 +186,7 @@ that looks wrong — or tick **Skip quiz review** for a fully overnight run.
 
 It also shows **video memory split by who is using it**: the student, the local
 teacher, and everything else on the desktop, with the free remainder. Windows does
-not report per-program GPU memory, so EasyDistill measures each side while it is
+not report per-program GPU memory, so DistillStudio measures each side while it is
 loaded and reports them honestly rather than showing one opaque total. The teacher
 and student take turns on the card, which is why the total moves as the run
 progresses.
@@ -206,7 +208,7 @@ adapter alone.
 
 - Books, extracted text, questions, adapters, checkpoints, and exports live in
   `data/` and are git-ignored.
-- API keys live in `%LOCALAPPDATA%\EasyDistill\settings.json`, outside the project.
+- API keys live in `%LOCALAPPDATA%\DistillStudio\settings.json`, outside the project.
   They are never written into code, logs, or adapters.
 - The web server listens on `127.0.0.1` only. There is no sharing mode.
 - No model can run arbitrary code: `trust_remote_code` is off.

@@ -1,7 +1,7 @@
 """
-EasyDistill - local fine-tuning app.
+DistillStudio - local fine-tuning app.
 
-Run:  EasyDistill.bat   (or .venv\\Scripts\\python.exe app.py)
+Run:  Start-DistillStudio.bat   (or .venv\\Scripts\\python.exe app.py)
 Opens a local browser window on http://127.0.0.1:7860
 """
 
@@ -16,10 +16,10 @@ warnings.filterwarnings("ignore")
 import gradio as gr
 import pandas as pd
 
-from easydistill import config
-from easydistill import library as L
-from easydistill import model as M
-from easydistill.gpu import GpuMonitor
+from distillstudio import config
+from distillstudio import library as L
+from distillstudio import model as M
+from distillstudio.gpu import GpuMonitor
 
 JOB = M.TrainJob()
 GPU = GpuMonitor()
@@ -328,9 +328,9 @@ def build() -> gr.Blocks:
             f"● GPU NOT AVAILABLE — {exc}</div>"
         )
 
-    with gr.Blocks(title="EasyDistill", theme=gr.themes.Soft(primary_hue="blue")) as demo:
+    with gr.Blocks(title="DistillStudio", theme=gr.themes.Soft(primary_hue="blue")) as demo:
         gr.Markdown(
-            "# EasyDistill\n"
+            "# DistillStudio\n"
             "*Overnight topic distillation. Pick a topic, wake up to a before/after score.*"
         )
         gr.HTML(banner)
@@ -469,7 +469,7 @@ def build() -> gr.Blocks:
                     refresh_btn = gr.Button("Refresh saved models")
                 chat_status = gr.Markdown("No model loaded.")
                 chatbot = gr.Chatbot(
-                    height=420, type="messages", label="EasyDistill", show_copy_button=True
+                    height=420, type="messages", label="DistillStudio", show_copy_button=True
                 )
                 with gr.Row():
                     chat_in = gr.Textbox(
@@ -484,7 +484,7 @@ def build() -> gr.Blocks:
                 gr.Markdown(
                     "### Distill: make a topic genuinely better, round by round\n"
                     "Type a topic. A strong **teacher** writes questions with step-by-step "
-                    "reasoning. Books are optional. EasyDistill trains on the questions, then a "
+                    "reasoning. Books are optional. DistillStudio trains on the questions, then a "
                     "**fixed test set** decides whether the result is actually better. "
                     "Worse checkpoints are thrown away automatically."
                 )
@@ -562,8 +562,8 @@ def build() -> gr.Blocks:
             with gr.Tab("Coach"):
                 gr.Markdown(
                     "### Coach (preferences via DPO)\n"
-                    "A larger model writes questions about your books, EasyDistill answers twice, "
-                    "the coach picks the better answer, and EasyDistill learns from that choice."
+                    "A larger model writes questions about your books, DistillStudio answers twice, "
+                    "the coach picks the better answer, and DistillStudio learns from that choice."
                 )
                 with gr.Row():
                     base_url = gr.Textbox(
@@ -644,8 +644,8 @@ def build() -> gr.Blocks:
         test_btn.click(_test_coach, [base_url, coach_model, api_key], [coach_msg])
 
         # ---------------- Distill wiring ----------------
-        from easydistill import distill as _distill
-        from easydistill import data_gen as _data_gen
+        from distillstudio import distill as _distill
+        from distillstudio import data_gen as _data_gen
 
         DJOB = _distill.DistillJob()
 
@@ -672,7 +672,7 @@ def build() -> gr.Blocks:
                 return f"**Teacher failed:** {exc}"
 
         def _dist_estimate(pairs, name):
-            from easydistill.budget import SpendLedger
+            from distillstudio.budget import SpendLedger
 
             calls = 1 + max(1, int(pairs) // 6)
             ledger = SpendLedger(cap_usd=10_000, model_name=name or "local")
@@ -745,7 +745,7 @@ def build() -> gr.Blocks:
 
         def evaluate_history():
             try:
-                from easydistill import evaluate as _ev
+                from distillstudio import evaluate as _ev
 
                 return _ev.load_history()
             except Exception:

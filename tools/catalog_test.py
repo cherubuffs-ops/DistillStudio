@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from easydistill import catalog, model  # noqa: E402
+from distillstudio import catalog, model  # noqa: E402
 
 PASS, FAIL = "[ok]", "[FAIL]"
 failures = 0

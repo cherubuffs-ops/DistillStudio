@@ -11,8 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from easydistill import data_gen  # noqa: E402
-from easydistill import library as L  # noqa: E402
+from distillstudio import data_gen  # noqa: E402
+from distillstudio import library as L  # noqa: E402
 
 
 def main() -> int:

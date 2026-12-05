@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from easydistill import model  # noqa: E402
+from distillstudio import model  # noqa: E402
 
 
 def snapshot() -> str:

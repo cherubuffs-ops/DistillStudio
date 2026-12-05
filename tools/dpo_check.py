@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from easydistill import data_gen, evaluate, model, preferences  # noqa: E402
+from distillstudio import data_gen, evaluate, model, preferences  # noqa: E402
 
 
 def _check_parser() -> None:

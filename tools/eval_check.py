@@ -15,8 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from easydistill import data_gen, evaluate, model  # noqa: E402
-from easydistill.curriculum import question_key  # noqa: E402
+from distillstudio import data_gen, evaluate, model  # noqa: E402
+from distillstudio.curriculum import question_key  # noqa: E402
 
 
 def main() -> int:

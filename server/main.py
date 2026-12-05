@@ -1,5 +1,5 @@
 """
-Local web server for EasyDistill.
+Local web server for DistillStudio.
 
 Bound to 127.0.0.1 only. The Gradio app stays available with --gradio.
 """
@@ -18,15 +18,15 @@ from pydantic import BaseModel
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from easydistill import config  # noqa: E402
-from easydistill.gpu import GpuMonitor  # noqa: E402
+from distillstudio import config  # noqa: E402
+from distillstudio.gpu import GpuMonitor  # noqa: E402
 
 WEB = ROOT / "web"
 # Telemetry is off. It is built for OpenTelemetry exporters, which this app does
 # not use, and a version mismatch in those optional packages turns every request
 # into a 500. FastAPI takes a settings mapping here, not a plain False.
 app = FastAPI(
-    title="EasyDistill",
+    title="DistillStudio",
     telemetry={"tracing": False, "metrics": False, "logs": False},
 )
 
@@ -49,7 +49,7 @@ async def _friendly_error(request, exc: Exception):  # noqa: ANN001
         content={
             "ok": False,
             "message": (
-                "Something went wrong inside EasyDistill. The console window has the "
+                "Something went wrong inside DistillStudio. The console window has the "
                 f"details. Last error: {type(exc).__name__}: {str(exc)[:200]}"
             ),
         },
@@ -100,7 +100,7 @@ async def _catch_bad_requests(request, call_next):  # noqa: ANN001
 @app.on_event("startup")
 def _reconcile_runs() -> None:
     """A run marked running from a previous process can never finish."""
-    from easydistill import runs
+    from distillstudio import runs
 
     try:
         runs.reconcile()
@@ -113,7 +113,7 @@ _JOB = None
 def _job():
     global _JOB
     if _JOB is None:
-        from easydistill.distill import DistillJob
+        from distillstudio.distill import DistillJob
 
         _JOB = DistillJob()
     return _JOB
@@ -255,7 +255,7 @@ def remove_price(body: dict) -> dict:
 @app.get("/api/models")
 def models() -> dict:
     """What this PC already has, and whether each one can be trained here."""
-    from easydistill import catalog
+    from distillstudio import catalog
 
     inventory = catalog.scan_all()
     return {
@@ -282,7 +282,7 @@ def models() -> dict:
 
 @app.get("/api/gpu")
 def gpu() -> dict:
-    from easydistill.gpu import vram_split
+    from distillstudio.gpu import vram_split
 
     sample = GPU.sample()
     split = vram_split()
@@ -332,7 +332,7 @@ def friendly_teacher_error(exc: Exception, url: str) -> str:
 
 @app.post("/api/teacher/test")
 def test_teacher(body: RunRequest) -> dict:
-    from easydistill.data_gen import Teacher
+    from distillstudio.data_gen import Teacher
 
     try:
         teacher = Teacher(body.teacher_url, body.teacher_model, body.api_key, timeout=20.0)
@@ -406,8 +406,8 @@ def start_run(body: RunRequest) -> dict:
     if job.running:
         return {"ok": False, "message": "A run is already going."}
     try:
-        from easydistill.data_gen import Teacher
-        from easydistill.distill import RoundConfig
+        from distillstudio.data_gen import Teacher
+        from distillstudio.distill import RoundConfig
 
         teacher = Teacher(body.teacher_url, body.teacher_model, body.api_key, timeout=600.0)
         if not body.teacher_model.strip():
@@ -416,7 +416,7 @@ def start_run(body: RunRequest) -> dict:
                 return {"ok": False, "message": "The teacher did not list any models. Open LM Studio or name a cloud model."}
             teacher = Teacher(body.teacher_url, found[0], body.api_key, timeout=600.0)
         # A cloud teacher with no price row would spend outside the cap.
-        from easydistill.budget import is_priced
+        from distillstudio.budget import is_priced
 
         if not _is_local_url(body.teacher_url) and not is_priced(teacher.model):
             return {
@@ -444,12 +444,12 @@ def start_run(body: RunRequest) -> dict:
         )
         if cfg.base_repo:
             # Fail here, with a readable message, rather than deep in training.
-            from easydistill import model as engine_model
+            from distillstudio import model as engine_model
 
             engine_model.spec_from_repo(cfg.base_repo)
         chunks = []
         if cfg.use_reference:
-            from easydistill import library
+            from distillstudio import library
 
             chunks = library.library_chunks()
             if not chunks:
@@ -487,7 +487,7 @@ def start_run(body: RunRequest) -> dict:
 @app.get("/api/my-models")
 def my_models_list() -> dict:
     """Saved models that can be picked as a student, plus their family tree."""
-    from easydistill import my_models
+    from distillstudio import my_models
 
     cards = my_models.list_models()
     return {
@@ -510,7 +510,7 @@ def my_models_list() -> dict:
 @app.get("/api/quiz/{topic}")
 def get_quiz(topic: str) -> dict:
     """The quiz for a topic, for the review screen."""
-    from easydistill import evaluate
+    from distillstudio import evaluate
 
     items = evaluate.load_topic_test(topic)
     if not items:
@@ -531,7 +531,7 @@ def save_quiz(body: QuizEdit) -> dict:
     Marcus can delete questions, and paste his own. The quiz is then locked and
     reused, so every later run is scored on exactly the same questions.
     """
-    from easydistill import evaluate
+    from distillstudio import evaluate
 
     topic = (body.topic or "").strip()
     if len(topic) < 3:
@@ -579,7 +579,7 @@ def save_quiz(body: QuizEdit) -> dict:
 @app.post("/api/quiz/{topic}/rewrite")
 def rewrite_quiz(topic: str) -> dict:
     """Forget the saved quiz so the next run writes a fresh one."""
-    from easydistill import evaluate
+    from distillstudio import evaluate
 
     path = evaluate.topic_test_path(topic)
     if path.exists():
@@ -590,7 +590,7 @@ def rewrite_quiz(topic: str) -> dict:
 @app.get("/api/runs/current")
 def current_run() -> dict:
     """The live job if one exists, otherwise the most recent saved run."""
-    from easydistill import runs
+    from distillstudio import runs
 
     job = _JOB
     # Prefer a job this process actually created. A record left as "running" by
@@ -658,7 +658,7 @@ def estimate(body: RunRequest) -> dict:
     those all spend real money. A non-local teacher with no known price is
     reported as unknown, never as free.
     """
-    from easydistill.budget import SpendLedger, is_priced
+    from distillstudio.budget import SpendLedger, is_priced
 
     pairs = max(10, int(body.pairs))
     graded_per_score = max(2, pairs // 2)
@@ -715,14 +715,14 @@ def stop_run() -> dict:
 
 @app.get("/api/runs")
 def run_history() -> dict:
-    from easydistill import runs
+    from distillstudio import runs
 
     return {"runs": runs.listing()}
 
 
 @app.get("/api/runs/{run_id}")
 def run_detail(run_id: str) -> dict:
-    from easydistill import runs
+    from distillstudio import runs
 
     record = runs.load(run_id)
     if not record:
@@ -733,7 +733,7 @@ def run_detail(run_id: str) -> dict:
 @app.post("/api/runs/{run_id}/spotcheck")
 def save_spotcheck(run_id: str, body: dict) -> dict:
     """Store Marcus's agree/disagree votes on a run, so the check is not lost."""
-    from easydistill import runs
+    from distillstudio import runs
 
     record = runs.load(run_id)
     if not record:
@@ -747,7 +747,7 @@ def save_spotcheck(run_id: str, body: dict) -> dict:
 
 @app.get("/api/events")
 def events() -> StreamingResponse:
-    from easydistill.gpu import vram_split
+    from distillstudio.gpu import vram_split
 
     def stream():
         import time
@@ -773,7 +773,7 @@ def events() -> StreamingResponse:
 
 @app.get("/api/adapters")
 def adapters() -> dict:
-    from easydistill import model
+    from distillstudio import model
 
     items = []
     for row in model.list_adapters():
@@ -800,7 +800,7 @@ def disk_usage() -> dict:
     """
     import shutil
 
-    from easydistill.config import DATA_DIR
+    from distillstudio.config import DATA_DIR
 
     def size_gb(path) -> float:
         if not path.exists():
@@ -851,7 +851,7 @@ def disk_cleanup() -> dict:
     """
     import shutil
 
-    from easydistill.config import DATA_DIR
+    from distillstudio.config import DATA_DIR
 
     exports = DATA_DIR / "exports"
     removed = 0
@@ -882,7 +882,7 @@ class ExportRequest(BaseModel):
 
 @app.post("/api/export")
 def export_model(body: ExportRequest) -> dict:
-    from easydistill import models_io
+    from distillstudio import models_io
 
     result = models_io.export_adapter(body.adapter_path, quant=body.quant)
     return {
@@ -895,7 +895,7 @@ def export_model(body: ExportRequest) -> dict:
 
 @app.get("/api/export/tools")
 def export_tools() -> dict:
-    from easydistill import models_io
+    from distillstudio import models_io
 
     return models_io.tools_status()
 

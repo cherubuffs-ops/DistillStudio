@@ -1,5 +1,5 @@
 r"""
-Smoke test for the parts of EasyDistill that do not need a GPU.
+Smoke test for the parts of DistillStudio that do not need a GPU.
 
 Run:  .venv\Scripts\python.exe tools\smoke_test.py
 
@@ -22,7 +22,7 @@ warnings.filterwarnings("ignore")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from easydistill import library as L  # noqa: E402
+from distillstudio import library as L  # noqa: E402
 
 PASS, FAIL = "[ok]", "[FAIL]"
 failures = 0
@@ -97,16 +97,16 @@ def main() -> int:
             L.remove_book(b.book_id)
 
     print("\n=== 4. Settings (API key storage) ===")
-    from easydistill import config
+    from distillstudio import config
 
     original = config.load_settings()
     config.save_settings({"coach_api_key": "example-coach-key"})
     reread = config.load_settings()
     check("key persists", reread["coach_api_key"] == "example-coach-key")
-    check("stored outside project", config.SETTINGS_PATH.parent.name == "EasyDistill")
+    check("stored outside project", config.SETTINGS_PATH.parent.name == "DistillStudio")
     check(
         "not in project folder",
-        "EasyDistill" not in str(config.SETTINGS_PATH.parent.parent.parent),
+        "DistillStudio" not in str(config.SETTINGS_PATH.parent.parent.parent),
     )
     config.save_settings({"coach_api_key": original.get("coach_api_key", "")})
 

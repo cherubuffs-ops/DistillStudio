@@ -1,14 +1,14 @@
-@echo off
-REM EasyDistill one-click setup. Double-click this file.
+﻿@echo off
+REM DistillStudio one-click setup. Double-click this file.
 REM Installs Python 3.12 in a .venv, CUDA PyTorch, the app's packages,
 REM and the small llama.cpp tools used to export a model to GGUF.
 setlocal
 cd /d "%~dp0"
-title EasyDistill setup
+title DistillStudio setup
 
 echo.
 echo  ============================================
-echo   EasyDistill setup
+echo   DistillStudio setup
 echo  ============================================
 echo  This installs everything into this folder plus
 echo  your user folder. It does not touch system Python.
@@ -90,26 +90,26 @@ echo  Checking the GPU...
 if errorlevel 1 (
     echo.
     echo  The GPU check failed. See the lines above.
-    echo  EasyDistill needs an NVIDIA card with CUDA 12.8 or newer.
+    echo  DistillStudio needs an NVIDIA card with CUDA 12.8 or newer.
     pause
     exit /b 1
 )
 
 echo.
 echo  ============================================
-echo   Setup finished. Double-click EasyDistill.bat.
+echo   Setup finished. Double-click Start-DistillStudio.bat.
 echo  ============================================
 echo.
 set /p ANSWER= Put a shortcut on the desktop too? [y/N] 
 if /i "%ANSWER%"=="y" (
     powershell -NoProfile -Command ^
       "$shell = New-Object -ComObject WScript.Shell;" ^
-      "$link = Join-Path ([Environment]::GetFolderPath('Desktop')) 'EasyDistill.lnk';" ^
+      "$link = Join-Path ([Environment]::GetFolderPath('Desktop')) 'DistillStudio.lnk';" ^
       "$s = $shell.CreateShortcut($link);" ^
-      "$s.TargetPath = '%~dp0EasyDistill.bat';" ^
+      "$s.TargetPath = '%~dp0Start-DistillStudio.bat';" ^
       "$s.WorkingDirectory = '%~dp0';" ^
       "$s.IconLocation = 'shell32.dll,13';" ^
-      "$s.Description = 'EasyDistill - overnight topic distillation';" ^
+      "$s.Description = 'DistillStudio - overnight topic distillation';" ^
       "$s.Save();" ^
       "Write-Host (' Shortcut created: ' + $link)"
 )
