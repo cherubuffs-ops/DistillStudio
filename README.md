@@ -286,3 +286,7 @@ works on the code next.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Credit
+
+Made by cherubuffs-ops with heavy assistance from DeepSeek V4.1 Flash 1017 Max and Grok 4.7 in Grok Build (Cursor) IDE.
