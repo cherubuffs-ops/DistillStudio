@@ -34,8 +34,16 @@ def load_price_table() -> dict[str, tuple[float, float]]:
     return table
 
 
-def rates_for(model_name: str, table: dict[str, tuple[float, float]] | None = None) -> tuple[float, float]:
-    """Match a priced model name. Anything else, including a local GGUF, is free."""
+def rates_for(
+    model_name: str, table: dict[str, tuple[float, float]] | None = None
+) -> tuple[float, float] | None:
+    """
+    Match a priced model name.
+
+    Returns None when the name has no price row. That is deliberate: treating an
+    unknown cloud model as free is how a $2 cap turns into a $40 bill. Callers
+    must decide what to do with an unknown price instead of assuming zero.
+    """
     table = table if table is not None else load_price_table()
     name = (model_name or "").lower()
     for key, rates in table.items():
@@ -43,7 +51,14 @@ def rates_for(model_name: str, table: dict[str, tuple[float, float]] | None = No
             continue
         if key.lower() in name:
             return rates
-    return table.get("local", (0.0, 0.0))
+    if (model_name or "").strip().lower() == "local":
+        return table.get("local", (0.0, 0.0))
+    return None
+
+
+def is_priced(model_name: str, table: dict[str, tuple[float, float]] | None = None) -> bool:
+    """True when this model name has a known price row (or is explicitly local)."""
+    return rates_for(model_name, table) is not None
 
 
 @dataclass
@@ -55,9 +70,16 @@ class SpendLedger:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     stopped: bool = False
+    unpriced: bool = False
 
     def __post_init__(self) -> None:
-        self.rates = rates_for(self.model_name, self.table)
+        rates = rates_for(self.model_name, self.table)
+        if rates is None:
+            # An unknown price is not free. Refuse to spend rather than guess.
+            self.unpriced = True
+            self.rates = (0.0, 0.0)
+        else:
+            self.rates = rates
 
     def cost(self, prompt_tokens: int, completion_tokens: int) -> float:
         pin, pout = self.rates
@@ -65,6 +87,9 @@ class SpendLedger:
 
     def allow(self, prompt: str, max_tokens: int) -> bool:
         """True if this call's worst case still fits under the cap."""
+        if self.unpriced:
+            self.stopped = True
+            return False
         reserve = self.cost(max(1, len(prompt) // 4), max(1, int(max_tokens)))
         if self.spent + reserve > float(self.cap_usd) + 1e-9:
             self.stopped = True

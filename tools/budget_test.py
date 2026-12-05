@@ -83,6 +83,16 @@ def main() -> int:
     free = SpendLedger(2.0, "qwen/qwen3.5-9b", table=table)
     check("local model estimates $0", free.preflight(10) == 0.0, str(free.preflight(10)))
 
+    print("\n=== An unknown cloud model is never free ===")
+    unknown = SpendLedger(1.0, "deepseek-chat", table=table)
+    check("unknown model is flagged unpriced", unknown.unpriced is True)
+    check("unknown model refuses to spend", unknown.allow("hello", 100) is False)
+    check("local name stays free", SpendLedger(1.0, "local", table=table).unpriced is False)
+    check(
+        "unknown model name is not in the price table",
+        SpendLedger(1.0, "grok-4", table=table).unpriced is True,
+    )
+
     print()
     if failures:
         print(f"{failures} check(s) failed.")

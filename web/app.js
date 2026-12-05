@@ -174,6 +174,64 @@ document.querySelectorAll("#topic-chips .chip").forEach((chip) => {
 
 $("student").onchange = updateStudentNote;
 
+async function refreshEstimate() {
+  const body = payload();
+  const box = $("price-box");
+  const next = $("to-start");
+  try {
+    const data = await fetch("/api/estimate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => r.json());
+
+    if (data.needs_price) {
+      // Never show $0 for a teacher whose price we do not know.
+      box.hidden = false;
+      $("price-msg").textContent = data.message;
+      $("estimate").textContent = "";
+      next.disabled = true;
+      $("price-in").focus();
+      return;
+    }
+    box.hidden = true;
+    next.disabled = false;
+    $("estimate").textContent = data.free
+      ? "Estimated cost: $0.00, because the teacher runs on this PC."
+      : `Estimated cost: ${money(data.usd)} for about ${data.calls} teacher calls.`;
+  } catch {
+    $("estimate").textContent = "Could not estimate the cost.";
+  }
+}
+
+async function saveUnknownPrice() {
+  const body = payload();
+  const promptPrice = Number($("price-in").value || 0);
+  const answerPrice = Number($("price-out").value || 0);
+  if (promptPrice <= 0 && answerPrice <= 0) {
+    $("price-msg").textContent =
+      "Enter at least one non-zero price. Leaving both at zero is how a cloud bill gets out of control.";
+    return false;
+  }
+  const data = await fetch("/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      price_table: {
+        [body.teacher_model || "cloud teacher"]: {
+          prompt: promptPrice,
+          completion: answerPrice,
+        },
+      },
+    }),
+  }).then((r) => r.json());
+  if (!data.ok) {
+    $("price-msg").textContent = data.message;
+    return false;
+  }
+  return true;
+}
+
 $("to-start").onclick = () => {
   const body = payload();
   const isLocal = /127\.0\.0\.1|localhost/.test(body.teacher_url);
@@ -187,33 +245,12 @@ $("to-start").onclick = () => {
     body.use_reference ? "<span>Your books:</span> used as optional notes" : "",
   ].filter(Boolean);
   $("summary").innerHTML = lines.join("<br>");
-  $("estimate").textContent = isLocal
-    ? "Estimated cost: $0.00, because the teacher runs on this PC."
-    : "Estimated cost uses the price rows in Settings.";
   $("start-msg").textContent = "";
   showScreen("start");
 };
 
-async function refreshEstimate() {
-  const body = payload();
-  const isLocal = /127\.0\.0\.1|localhost/.test(body.teacher_url);
-  if (isLocal) {
-    $("estimate").textContent = "Estimated cost: $0.00, because the teacher runs on this PC.";
-    return;
-  }
-  try {
-    const data = await fetch("/api/estimate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }).then((r) => r.json());
-    $("estimate").textContent = data.ok
-      ? `Estimated cost: ${money(data.usd)} for about ${data.calls} teacher calls.`
-      : data.message;
-  } catch {
-    $("estimate").textContent = "Could not estimate the cost.";
-  }
-}
+$("price-in").onchange = saveUnknownPrice;
+$("price-out").onchange = saveUnknownPrice;
 
 // ---------------------------------------------------------------- teacher test
 $("test-teacher").onclick = async () => {

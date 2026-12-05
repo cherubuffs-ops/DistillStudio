@@ -354,6 +354,12 @@ class DistillJob:
             )
             ledger.spent = float(st.spent_usd)
             self._ledger = ledger
+            if ledger.unpriced:
+                self._fail(
+                    f"I don't know the price of {price_model or 'this teacher'}, so I stopped "
+                    "before spending anything. Add its price per 1M tokens in Settings."
+                )
+                return
 
             # The quiz is written by the teacher, so a local teacher must be
             # resident before anything asks it for questions. Without this the

@@ -351,6 +351,19 @@ def start_run(body: RunRequest) -> dict:
             if not found:
                 return {"ok": False, "message": "The teacher did not list any models. Open LM Studio or name a cloud model."}
             teacher = Teacher(body.teacher_url, found[0], body.api_key)
+        # A cloud teacher with no price row would spend outside the cap.
+        from easydistill.budget import is_priced
+
+        if not _is_local_url(body.teacher_url) and not is_priced(teacher.model):
+            return {
+                "ok": False,
+                "needs_price": True,
+                "model": teacher.model,
+                "message": (
+                    f"I don't know the price of {teacher.model}. Enter the price per 1M "
+                    "tokens in Settings before starting, so the cap can protect you."
+                ),
+            }
         cfg = RoundConfig(
             topic=topic,
             rounds=max(1, min(12, int(body.rounds))),
@@ -457,15 +470,55 @@ def current_run() -> dict:
     return {"run": None}
 
 
+def _is_local_url(url: str) -> bool:
+    """True when the teacher runs on this PC."""
+    lowered = (url or "").lower()
+    return any(host in lowered for host in ("127.0.0.1", "localhost", "0.0.0.0"))
+
+
 @app.post("/api/estimate")
 def estimate(body: RunRequest) -> dict:
-    """Rough pre-flight cost for the teacher calls this run will make."""
-    from easydistill.budget import SpendLedger
+    """
+    Pre-flight cost for every teacher call this run will make.
+
+    Includes the quiz, outline, question writing, and every grading call, because
+    those all spend real money. A non-local teacher with no known price is
+    reported as unknown, never as free.
+    """
+    from easydistill.budget import SpendLedger, is_priced
 
     pairs = max(10, int(body.pairs))
-    # One outline call, plus one question call per ~6 questions, plus judging.
-    calls = 1 + (pairs // 6 + 1) + max(1, pairs // 2)
-    ledger = SpendLedger(cap_usd=1e9, model_name=body.teacher_model or "local")
+    graded_per_score = max(2, pairs // 2)
+    # Quiz, outline, question writing, then a score before and after training.
+    calls = 2 + (pairs // 6 + 1) + graded_per_score * 2
+    if body.preferences:
+        calls += graded_per_score
+
+    if _is_local_url(body.teacher_url):
+        return {
+            "ok": True,
+            "calls": calls,
+            "usd": 0.0,
+            "pairs": pairs,
+            "free": True,
+            "known_price": True,
+        }
+
+    name = (body.teacher_model or "").strip()
+    if not is_priced(name):
+        return {
+            "ok": False,
+            "needs_price": True,
+            "model": name or "(no model name)",
+            "calls": calls,
+            "pairs": pairs,
+            "message": (
+                f"I don't know the price of {name or 'that model'}. Enter the price per "
+                "1M tokens (prompt and answer) so the cap can actually protect you."
+            ),
+        }
+
+    ledger = SpendLedger(cap_usd=1e9, model_name=name)
     usd = ledger.preflight(calls, prompt_tokens=900, completion_tokens=800)
     return {
         "ok": True,
@@ -473,6 +526,7 @@ def estimate(body: RunRequest) -> dict:
         "usd": round(usd, 4),
         "pairs": pairs,
         "free": usd <= 0,
+        "known_price": True,
     }
 
 
