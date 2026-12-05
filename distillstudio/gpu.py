@@ -229,7 +229,9 @@ def vram_split(student_active: bool | None = None, teacher_active: bool | None =
         try:
             from . import models_io
 
-            teacher_active = bool(models_io.loaded_local_models())
+            # Cached: the run screen calls this once a second, and spawning
+            # "lms ps" that often queued subprocesses and stalled the screen.
+            teacher_active = bool(models_io.loaded_local_models_cached())
         except Exception:
             teacher_active = False
 
@@ -241,7 +243,7 @@ def vram_split(student_active: bool | None = None, teacher_active: bool | None =
         try:
             from . import models_io
 
-            idle = models_io.teacher_resident_gb("")
+            idle = models_io.teacher_resident_gb_cached("")
         except Exception:
             idle = 0.0
         teacher = 0.0
@@ -253,7 +255,7 @@ def vram_split(student_active: bool | None = None, teacher_active: bool | None =
         try:
             from . import models_io
 
-            resident = models_io.teacher_resident_gb("")
+            resident = models_io.teacher_resident_gb_cached("")
             if resident > 0:
                 teacher = resident
                 record_teacher_vram(resident)

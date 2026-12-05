@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -308,6 +309,38 @@ def loaded_local_models() -> list[str]:
         if "/" in token or ":" in token:
             names.append(token)
     return names
+
+
+# The run screen asks for the GPU split once a second, and each ask used to spawn
+# "lms ps" (about 240 ms of subprocess start-up). With several browser tabs open
+# that is several subprocesses a second, all queuing for a pooled thread, which is
+# what made the screen crawl. A one-second cache means at most one spawn per
+# second no matter how many watchers there are.
+_LMS_CACHE_LOCK = threading.Lock()
+_LMS_CACHE: dict[str, tuple[float, object]] = {}
+_LMS_CACHE_TTL = 1.0
+
+
+def _cached(key: str, producer):
+    now = time.monotonic()
+    with _LMS_CACHE_LOCK:
+        hit = _LMS_CACHE.get(key)
+        if hit is not None and (now - hit[0]) < _LMS_CACHE_TTL:
+            return hit[1]
+    value = producer()
+    with _LMS_CACHE_LOCK:
+        _LMS_CACHE[key] = (now, value)
+    return value
+
+
+def loaded_local_models_cached() -> list[str]:
+    """Same as loaded_local_models, but at most one `lms ps` per second."""
+    return list(_cached("loaded", loaded_local_models))
+
+
+def teacher_resident_gb_cached(model_name: str = "") -> float:
+    """Same as teacher_resident_gb, but at most one `lms ps --json` per second."""
+    return float(_cached(f"resident:{model_name}", lambda: teacher_resident_gb(model_name)))
 
 
 def load_local_teacher(model_name: str) -> tuple[bool, str]:

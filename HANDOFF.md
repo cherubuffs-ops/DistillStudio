@@ -351,6 +351,38 @@ Two related leaks found while cleaning up after the fix in 4.24:
   disk while the screen said stopped. Both now ask the stop flag, exposed as
   `DistillJob.stop_requested`.
 
+### 4.28 A sync generator with time.sleep can freeze the whole app
+`/api/events` was a plain `def` generator looping `while True` with `time.sleep(1)`.
+Starlette runs a **sync** generator one `next()` at a time in the AnyIO thread pool,
+and `time.sleep` holds that pooled thread for the whole second. The generator never
+returned, so every abandoned tab, page reload, or closed window parked one thread
+**forever**.
+
+Measured on this machine, before the fix:
+
+| Streams held open | Threads | `/api/settings` | `/` |
+|---|---|---|---|
+| 1 | 9 | 60 ms | — |
+| 40 (the pool size) | 59 | timed out | **8,630 ms** |
+
+`py-spy dump` showed it plainly: 40 `events.<locals>.stream` frames parked in the
+pool, every thread idle, CPU at 0%. The GUI hung because no threads were left to
+answer anything, not because anything was computing.
+
+The fix has three parts, and all three matter:
+- **Async generator** with `await asyncio.sleep(1)`, so no thread is held while waiting.
+- **`request.is_disconnected()`** each tick, so a closed tab ends its stream instead of
+  waiting for garbage collection.
+- **Blocking work moved to `run_in_threadpool`**, and `lms ps` (about 240 ms of
+  subprocess start-up) cached for one second in `models_io.loaded_local_models_cached`.
+  Without the cache, 70 streams meant 70 subprocess spawns a second, all queuing for
+  threads; the screen still crawled even after the generator was async.
+
+After the fix, with 70 streams held open: latencies settle to 4–22 ms and threads
+drain back to baseline. 25 abrupt disconnects leave **zero** CloseWait sockets.
+`tools/event_stream_check.py` covers it; it needs a running server, so it is not part
+of `run_all_tests.py`.
+
 ---
 
 ## 5. Project Gutenberg

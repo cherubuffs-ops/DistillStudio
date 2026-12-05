@@ -10,10 +10,11 @@ import json
 import sys
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -878,14 +879,33 @@ def save_spotcheck(run_id: str, body: dict) -> dict:
 
 
 @app.get("/api/events")
-def events() -> StreamingResponse:
+def events(request: Request) -> StreamingResponse:
+    """
+    Live telemetry for the run screen.
+
+    This used to be a plain generator looping `while True` with `time.sleep(1)`.
+    Starlette runs a sync generator one `next()` at a time in the AnyIO thread
+    pool, and `time.sleep` holds that pooled thread. The generator never returned,
+    so every abandoned tab, reload, or closed window permanently parked one thread
+    until the pool was full. Measured: at 40 parked streams (the pool size) the
+    whole app stopped answering and even `/` took 8.6 s instead of 15 ms. That is
+    the hang where the GUI sits and nothing responds.
+
+    So it is async now. No thread is held while waiting, and the loop exits as soon
+    as the browser disconnects, so streams cannot accumulate.
+    """
     from distillstudio.gpu import vram_split
 
-    def stream():
-        import time
+    async def stream():
+        import asyncio
 
-        _sync_teacher_kind()
-        while True:
+        def read_now() -> str:
+            # Everything here blocks: NVML sampling, runs.latest() reading files,
+            # and vram_split() shelling out to "lms ps" (~240 ms). Running it in
+            # the threadpool keeps the event loop free, and because the call
+            # finishes and returns, the thread is released each time. That is the
+            # difference from the old bug, where a thread stayed parked forever.
+            _sync_teacher_kind()
             sample = GPU.sample()
             payload = {
                 "gpu": {
@@ -895,11 +915,23 @@ def events() -> StreamingResponse:
                     "temp": round(sample.temp_c, 0),
                 }
             }
-            current = current_run()
-            payload["run"] = current.get("run")
+            payload["run"] = current_run().get("run")
             payload["split"] = vram_split().as_dict()
-            yield f"data: {json.dumps(payload)}\n\n"
-            time.sleep(1)
+            return f"data: {json.dumps(payload)}\n\n"
+
+        try:
+            while True:
+                # Stop as soon as the client is gone. Without this the generator
+                # is only closed when garbage collection gets to it, which is far
+                # too late to matter.
+                if await request.is_disconnected():
+                    return
+                yield await run_in_threadpool(read_now)
+                # asyncio.sleep, not time.sleep: this must not block a thread.
+                await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            # The client vanished mid-yield. Normal, not an error.
+            return
 
     return StreamingResponse(stream(), media_type="text/event-stream")
 
