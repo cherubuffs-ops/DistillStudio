@@ -1207,7 +1207,13 @@ class ChatModel:
         self.adapter_path = ""
         _clear_vram()
 
-    def reply(self, message: str, history: list[dict], max_new_tokens: int = 320) -> str:
+    def reply(
+        self,
+        message: str,
+        history: list[dict],
+        max_new_tokens: int = 320,
+        deterministic: bool = False,
+    ) -> str:
         import torch
 
         if not self.loaded:
@@ -1237,15 +1243,28 @@ class ChatModel:
             ).to(self.model.device)
 
             with torch.no_grad():
-                out = self.model.generate(
-                    **inputs,
-                    max_new_tokens=max_new_tokens,
-                    do_sample=True,
-                    temperature=0.7,
-                    top_p=0.9,
-                    repetition_penalty=1.12,
-                    pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
-                )
+                # Scoring must be repeatable. Sampling at a fixed temperature
+                # made the same model score 61.8 and 66.0 on the same quiz,
+                # because the wording of every answer changed. Greedy decoding
+                # for the quiz keeps before/after differences about learning.
+                if deterministic:
+                    out = self.model.generate(
+                        **inputs,
+                        max_new_tokens=max_new_tokens,
+                        do_sample=False,
+                        repetition_penalty=1.12,
+                        pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
+                    )
+                else:
+                    out = self.model.generate(
+                        **inputs,
+                        max_new_tokens=max_new_tokens,
+                        do_sample=True,
+                        temperature=0.7,
+                        top_p=0.9,
+                        repetition_penalty=1.12,
+                        pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
+                    )
             new_tokens = out[0][inputs["input_ids"].shape[-1]:]
             return self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
 

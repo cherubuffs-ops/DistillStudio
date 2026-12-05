@@ -581,7 +581,9 @@ class DistillJob:
         replies: list[str] = []
         try:
             for item in items:
-                replies.append(model.CHAT.reply(item.question, [], max_new_tokens=180))
+                replies.append(
+                    model.CHAT.reply(item.question, [], max_new_tokens=180, deterministic=True)
+                )
         finally:
             model.CHAT.unload()
             model._clear_vram()
