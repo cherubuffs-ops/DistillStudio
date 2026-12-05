@@ -529,6 +529,21 @@ def judge_score_details(teacher, item: TestItem, reply: str, budget=None) -> tup
     fact_ratio = _facts_hit(reply, facts) / len(facts) if facts else None
     verdict = judge_verdict(teacher, item, reply, budget=budget)
 
+    # A wrong number is a wrong answer, however the teacher voted. When the key
+    # says 330 and the answer says 324, the fact check must not be forgiving
+    # about the digits just because the wording matches.
+    key_numbers = set(re.findall(r"\d{2,}", item.answer or ""))
+    reply_numbers = set(re.findall(r"\d{2,}", reply or ""))
+    number_conflict = bool(key_numbers and reply_numbers and not (key_numbers & reply_numbers))
+    if number_conflict:
+        return 0.0, {
+            "verdict": verdict or "unreadable",
+            "facts": f"{_facts_hit(reply, facts)}/{len(facts)}" if facts else "",
+            "teacher_points": None,
+            "fact_points": 0.0,
+            "number_conflict": True,
+        }
+
     verdict_points = {"correct": 10.0, "partial": 5.0, "wrong": 0.0}.get(verdict)
     fact_points = None if fact_ratio is None else fact_ratio * 10.0
 

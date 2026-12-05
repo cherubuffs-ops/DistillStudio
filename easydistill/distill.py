@@ -472,9 +472,16 @@ class DistillJob:
                         evaluate.save_topic_test(cfg.topic.strip(), items)
 
             # Stop here so the quiz can be read and edited before any training
-            # time is spent. "Skip review" is the overnight path.
+            # time is spent. A quiz that has already been labelled by the source
+            # pass is treated as reviewed, so pressing Start again trains instead
+            # of pausing forever. "Skip review" is the overnight path.
+            already_grounded = any(
+                i.group == "topic" and i.label in {"source-backed", "computed"}
+                for i in items
+            )
             if (
                 not cfg.skip_review
+                and not already_grounded
                 and (cfg.topic or "").strip()
                 and teacher is not None
                 and not st.completed_rounds

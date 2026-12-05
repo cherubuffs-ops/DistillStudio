@@ -208,6 +208,31 @@ def main() -> int:
         evaluate._facts_hit("signed in 1945", ["1919"]) == 0,
     )
 
+    print("\n=== A wrong number is never passed ===")
+
+    class NumberJudge:
+        last_prompt_tokens = 5
+        last_completion_tokens = 3
+
+        def ask(self, prompt, max_tokens=120, temperature=0, system=None):
+            return '{"verdict": "correct", "reason": "x"}', "stop"
+
+    number_item = evaluate.TestItem(
+        kind="short",
+        question="How tall is the tower in metres?",
+        answer="330 metres",
+        facts=["330"],
+        id="num-1",
+    )
+    check(
+        "the right number scores full",
+        evaluate.judge_score_details(NumberJudge(), number_item, "It is 330 metres tall.")[0] == 10.0,
+    )
+    check(
+        "a different number scores nothing, even from a generous judge",
+        evaluate.judge_score_details(NumberJudge(), number_item, "It is 324 metres tall.")[0] == 0.0,
+    )
+
     print("\n=== Headline numbers match what decided the round ===")
     # A round decided on verified scores must not headline the overall ones.
     state = distill.DistillState()

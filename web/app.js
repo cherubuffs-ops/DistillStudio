@@ -852,7 +852,10 @@ events.onmessage = (event) => {
   const run = data.run;
   if (!run) return;
   currentRun = run;
-  if (!$("screen-progress").hidden) {
+  const onProgress = !$("screen-progress").hidden;
+  const onReview = !$("screen-review").hidden;
+  const onResults = !$("screen-results").hidden;
+  if (onProgress) {
     if (run.status === "running" || run.status === "queued") {
       renderProgress(run);
     } else if (run.status === "review") {
@@ -870,6 +873,9 @@ events.onmessage = (event) => {
       $("progress-msg").textContent =
         `Stopped: ${run.error || run.message || "the run could not finish."}`;
     }
+  } else if ((onReview || onResults) && run.status === "done" && !run._rendered) {
+    // A run that finished while this page was elsewhere still gets shown.
+    renderResults(run);
   }
 };
 
