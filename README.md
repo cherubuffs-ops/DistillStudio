@@ -22,28 +22,41 @@ don't, and it refuses to tell you a model improved unless a fixed quiz proves it
 
 ## Install, in three steps
 
-1. Install **git** if you don't have it, then download this folder (or
-   `git clone` it).
-2. Double-click **`setup.bat`**. It installs everything into the folder, including
-   a private Python and the CUDA build of PyTorch. The first time takes about
-   6 minutes on a good connection. Re-running it later is safe and fast. It offers
-   to put a shortcut on your desktop.
-3. Double-click **`Start-DistillStudio.bat`** (or the desktop shortcut). Your browser opens
-   the app at `http://127.0.0.1:7861`.
+1. **Get the code.** Install [git](https://git-scm.com/download/win) if you don't
+   have it, then either `git clone` this repo or use **Code → Download ZIP** on
+   GitHub and unzip it somewhere permanent (not your Downloads folder).
+
+2. **Install.** Double-click **`setup.bat`**. It installs everything into the
+   project folder: a private Python 3.12, the CUDA build of PyTorch, the app's
+   packages, and the small llama.cpp tools used for GGUF export. It finishes by
+   running a GPU check and offers to put a shortcut on your desktop. The first run
+   takes about 6 minutes on a good connection; running it again later is safe and
+   fast.
+
+3. **Run.** Double-click **`Start-DistillStudio.bat`** (or the desktop shortcut).
+   Your browser opens the app at `http://127.0.0.1:7861`.
 
 Nothing is sent to any server. The address above only exists on your machine.
 
+**Before your first run** you need a teacher. Install
+[LM Studio](https://lmstudio.ai), download a model around 7B to 14B, open its
+**Developer** tab and start the local server (port 1234), then load the model. In
+DistillStudio, leave the teacher model box blank and press **Test teacher**.
+
 ## What you need
 
-| | |
-|---|---|
-| GPU | NVIDIA with **16 GB** or more. RTX 40- or 50-series. CUDA 12.8+ |
-| RAM | 32 GB recommended, 48 GB comfortable |
-| Disk | ~10 GB for the app, PyTorch, and one small model |
-| Teacher | A local model in **LM Studio** or **Ollama** (free), or a cloud API key |
+| | Minimum | Tested on |
+|---|---|---|
+| OS | Windows 10 or 11 | Windows 11 (10.0.26200) |
+| GPU | NVIDIA with **12 GB** VRAM, CUDA 12.8+ | RTX 5070 Ti, 16 GB (Blackwell sm_120) |
+| RAM | 24 GB | 48 GB |
+| Disk | ~10 GB for the app, PyTorch, and one small model | |
+| Python | 3.12 (the installer handles this) | 3.12.9 |
+| Teacher | LM Studio, Ollama, or any OpenAI-compatible API | LM Studio |
 
-A 3B model is the sweet spot. This project measured Qwen2.5-3B at **14.2 GB** peak
-VRAM, and 1.5B at well under half that.
+RTX 50-series cards need a PyTorch build for CUDA 12.8 or newer; `setup.bat` installs
+that for you. A 1.5B to 4B student is the sweet spot: this project measured
+Qwen2.5-3B at **14.2 GB** peak VRAM and Qwen2.5-1.5B well under half that.
 
 ## Your student can be a model you already have
 
@@ -70,12 +83,13 @@ tab shows the family tree.
 
 A cloud teacher is usually stronger, and it costs real money. Two things to know:
 
+- **Follow each provider's terms of use.** If you use a cloud API as the teacher, it
+  is up to you to follow that provider's terms. Some providers don't allow their
+  outputs to be used for training other models. Open-weight teachers like Qwen,
+  DeepSeek, and Mistral don't have this problem, and a local teacher costs nothing.
 - **Check the price box.** If DistillStudio does not recognise the model name, it asks
   you for the price per million tokens and refuses to start until you enter it. It
   will not guess zero, because a $2 cap that cannot see the price is not a cap.
-- **Follow each provider's terms.** Some providers restrict using their output to
-  train other models. Open-weight models you run yourself have no such restriction,
-  and a local teacher costs nothing.
 
 Every teacher call counts against the cap, including writing the quiz, checking the
 answer keys, and grading — not just writing training questions.
@@ -238,10 +252,13 @@ adapter alone.
 
 ## The old screens
 
-The Gradio interface is still there while the new screens reach parity. Run
-`.venv\Scripts\python.exe app.py` and open `http://127.0.0.1:7860` if you want it.
-`HANDOFF.md` is the engineering record: measurements on real hardware, bugs that
-cost time, and what not to change without testing.
+The Gradio interface is still in the repo and runs on port 7860
+(`.venv\Scripts\python.exe app.py`), but it is not the product and is no longer
+maintained. Everything below describes the DistillStudio screen on port 7861.
+
+`HANDOFF.md` is the engineering record: what was measured on real hardware, which
+bugs cost time, and what not to change without testing. It is written for whoever
+works on the code next.
 
 ## License
 
