@@ -52,6 +52,10 @@ class RunRequest(BaseModel):
     cap_usd: float = 2.0
     pairs: int = 200
     preferences: bool = False
+    rounds: int = 1
+    epochs: float = 1.0
+    lr: float = 1e-4
+    use_reference: bool = False
 
 
 def _public_settings() -> dict:
@@ -231,19 +235,32 @@ def start_run(body: RunRequest) -> dict:
             teacher = Teacher(body.teacher_url, found[0], body.api_key)
         cfg = RoundConfig(
             topic=topic,
-            rounds=1,
-            pairs_target=int(body.pairs),
+            rounds=max(1, min(12, int(body.rounds))),
+            pairs_target=max(10, min(2000, int(body.pairs))),
             base_model=body.student,
             base_repo=(body.student_repo or "").strip(),
             spend_cap_usd=float(body.cap_usd),
             use_preferences=bool(body.preferences),
+            use_reference=bool(body.use_reference),
+            epochs=max(0.1, min(5.0, float(body.epochs))),
+            learning_rate=float(body.lr),
         )
         if cfg.base_repo:
             # Fail here, with a readable message, rather than deep in training.
             from easydistill import model as engine_model
 
             engine_model.spec_from_repo(cfg.base_repo)
-        job.start(cfg, teacher, [], teacher.model)
+        chunks = []
+        if cfg.use_reference:
+            from easydistill import library
+
+            chunks = library.library_chunks()
+            if not chunks:
+                return {
+                    "ok": False,
+                    "message": "You asked to use your books, but the library is empty.",
+                }
+        job.start(cfg, teacher, chunks, teacher.model)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "message": str(exc)[:300]}
     run = {
@@ -267,35 +284,90 @@ def start_run(body: RunRequest) -> dict:
 
 @app.get("/api/runs/current")
 def current_run() -> dict:
+    """The live job if one exists, otherwise the most recent saved run."""
+    from easydistill import runs
+
     job = _JOB
-    if job is None:
-        return {"run": None}
-    state = job.state
-    last = state.history[-1] if state.history else {}
-    if state.running:
-        status = "running"
-    elif state.stopped_reason or (not state.complete and not state.history):
-        status = "failed"
-    else:
-        status = "done"
-    return {
-        "run": {
-            "topic": state.topic,
-            "status": status,
-            "message": state.message,
-            "round": state.round,
-            "rounds": state.total_rounds,
-            "spent_usd": round(state.spent_usd, 4),
-            "pairs": state.pairs_made,
-            "score": state.best_score,
-            "general_score": state.general_score,
-            "before": last.get("before", 0.0),
-            "after": last.get("score", 0.0),
-            "adapter": state.best_adapter,
-            "answers": state.before_vs_after[:6],
-            "error": state.stopped_reason[:400],
+    if job is not None and (job.running or job.state.history or job.state.complete):
+        state = job.state
+        last = state.history[-1] if state.history else {}
+        if state.running:
+            status = "running"
+        elif state.stopped_reason:
+            status = "failed"
+        elif state.complete:
+            status = "done"
+        else:
+            status = "stopped"
+        return {
+            "run": {
+                "topic": state.topic,
+                "status": status,
+                "message": state.message,
+                "round": state.round,
+                "rounds": state.total_rounds,
+                "spent_usd": round(state.spent_usd, 4),
+                "pairs": state.pairs_made,
+                "score": state.best_score,
+                "general_score": state.general_score,
+                "before": last.get("before", 0.0),
+                "after": last.get("score", 0.0),
+                "adapter": state.best_adapter,
+                "answers": state.before_vs_after[:6],
+                "stages": state.stages,
+                "error": state.stopped_reason[:400],
+            }
         }
+    latest = runs.latest()
+    if latest:
+        return {"run": latest}
+    return {"run": None}
+
+
+@app.post("/api/estimate")
+def estimate(body: RunRequest) -> dict:
+    """Rough pre-flight cost for the teacher calls this run will make."""
+    from easydistill.budget import SpendLedger
+
+    pairs = max(10, int(body.pairs))
+    # One outline call, plus one question call per ~6 questions, plus judging.
+    calls = 1 + (pairs // 6 + 1) + max(1, pairs // 2)
+    ledger = SpendLedger(cap_usd=1e9, model_name=body.teacher_model or "local")
+    usd = ledger.preflight(calls, prompt_tokens=900, completion_tokens=800)
+    return {
+        "ok": True,
+        "calls": calls,
+        "usd": round(usd, 4),
+        "pairs": pairs,
+        "free": usd <= 0,
     }
+
+
+@app.post("/api/runs/stop")
+def stop_run() -> dict:
+    """Stop the running job. The round in progress finishes, then it halts."""
+    job = _JOB
+    if job is None or not job.running:
+        return {"ok": False, "message": "Nothing is running."}
+    job.stop()
+    return {"ok": True, "message": "Stopping after the current step."}
+
+
+@app.get("/api/runs")
+def run_history() -> dict:
+    from easydistill import runs
+
+    return {"runs": runs.listing()}
+
+
+@app.get("/api/runs/{run_id}")
+def run_detail(run_id: str) -> dict:
+    from easydistill import runs
+
+    record = runs.load(run_id)
+    if not record:
+        return {"ok": False, "message": "No run with that id."}
+    return {"ok": True, "run": record}
 
 
 @app.get("/api/events")

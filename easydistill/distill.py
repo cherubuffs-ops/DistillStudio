@@ -20,7 +20,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import data_gen, evaluate, model
+from . import data_gen, evaluate, model, runs
 from .config import DATA_DIR
 
 DISTILL_DIR = DATA_DIR / "distill"
@@ -76,6 +76,8 @@ class DistillState:
     general_score: float = 0.0
     complete: bool = False
     message: str = "Idle."
+    # Every distinct message this run has been in, for the progress timeline.
+    stages: list[str] = field(default_factory=list)
     history: list[dict] = field(default_factory=list)
     stopped_reason: str = ""
     before_vs_after: list[dict] = field(default_factory=list)
@@ -169,27 +171,69 @@ class DistillJob:
             return {}
 
     def _save(self) -> None:
-        PROGRESS_PATH.write_text(
-            json.dumps(
-                {
-                    "round": self.state.round,
-                    "completed_rounds": self.state.completed_rounds,
-                    "best_score": self.state.best_score,
-                    "best_adapter": self.state.best_adapter,
-                    "spent_usd": self.state.spent_usd,
-                    "pairs_made": self.state.pairs_made,
-                    "topic": self.state.topic,
-                    "run_id": self.state.run_id,
-                    "kept_rounds": self.state.kept_rounds,
-                    "general_score": self.state.general_score,
-                    "complete": self.state.complete,
-                    "history": self.state.history,
-                    "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
+        payload = {
+            "round": self.state.round,
+            "completed_rounds": self.state.completed_rounds,
+            "best_score": self.state.best_score,
+            "best_adapter": self.state.best_adapter,
+            "spent_usd": self.state.spent_usd,
+            "pairs_made": self.state.pairs_made,
+            "topic": self.state.topic,
+            "run_id": self.state.run_id,
+            "kept_rounds": self.state.kept_rounds,
+            "general_score": self.state.general_score,
+            "complete": self.state.complete,
+            "history": self.state.history,
+            "stages": self.state.stages,
+            "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        PROGRESS_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        self._save_record()
+
+    def _save_record(self) -> None:
+        """
+        Keep the durable run record up to date.
+
+        Written on every stage change so a crash, a restart, or closing the
+        browser still leaves a morning result behind.
+        """
+        record = getattr(self, "_record", None)
+        if not record:
+            return
+        st = self.state
+        last = st.history[-1] if st.history else {}
+        # Remember each distinct stage once, so a reopened page can show the
+        # whole timeline instead of only the current line.
+        if st.message and (not st.stages or st.stages[-1] != st.message):
+            if len(st.stages) < 40:
+                st.stages.append(st.message)
+        record.update(
+            {
+                "status": "running" if st.running else ("stopped" if st.stopped_reason else "done"),
+                "round": st.round,
+                "rounds": st.total_rounds,
+                "phase": st.phase,
+                "message": st.message,
+                "pairs": st.pairs_made,
+                "spent_usd": round(st.spent_usd, 4),
+                "general": st.general_score,
+                "before": last.get("before", record.get("before")),
+                "after": last.get("score", record.get("before")),
+                "kept": st.kept_rounds > 0,
+                "kept_rounds": st.kept_rounds,
+                "adapter": st.best_adapter,
+                "history": st.history,
+                "answers": st.before_vs_after[:6],
+                "stages": st.stages,
+                "error": st.stopped_reason[:600],
+                "minutes": round((time.time() - record.get("_t0", time.time())) / 60, 1),
+            }
         )
+        try:
+            runs.save(record)
+        except Exception:
+            # A broken history file must never stop an overnight run.
+            pass
 
     # -- main loop --------------------------------------------------------
     def start(
@@ -218,6 +262,28 @@ class DistillJob:
             message="Continuing the unfinished run..." if planned["resumed"] else "Preparing...",
         )
         self._stop.clear()
+        self._record = {
+            "id": runs.new_id(),
+            "topic": topic,
+            "student": cfg.base_repo or cfg.base_model,
+            "student_label": cfg.base_model,
+            "teacher": getattr(teacher, "model", "") or ("none" if teacher is None else ""),
+            "pairs_target": int(cfg.pairs_target),
+            "rounds": int(cfg.rounds),
+            "cap_usd": float(cfg.spend_cap_usd or 0),
+            "preferences": bool(cfg.use_preferences),
+            "status": "running",
+            "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "_t0": time.time(),
+            "before": None,
+            "after": None,
+            "general": 0.0,
+            "kept": False,
+            "spent_usd": 0.0,
+            "history": [],
+            "answers": [],
+        }
+        self._save_record()
         self._thread = threading.Thread(
             target=self._run,
             args=(cfg, teacher, chunks, teacher_price_model),
@@ -284,6 +350,14 @@ class DistillJob:
                     have = len(data_gen.load_topic_pairs(topic))
                     st.pairs_made = have
                     st.topic = topic
+                    if have >= int(cfg.pairs_target) and have > 0:
+                        # Questions from an earlier run are reused on purpose: that
+                        # is what makes a resumed run cheap. Say so rather than
+                        # silently reporting a different total than was asked for.
+                        st.message = (
+                            f"Round {st.round}: reusing {have} questions already written "
+                            f"for {topic}."
+                        )
                     if have < int(cfg.pairs_target) and not ledger.stopped:
                         # The teacher must be resident while it writes (§8.10).
                         if local_teacher:
@@ -488,6 +562,10 @@ class DistillJob:
         finally:
             st.running = False
             self._save()
+            if self._stop.is_set() and not st.complete:
+                record = getattr(self, "_record", None)
+                if record:
+                    record["status"] = "stopped"
 
     # -- helpers ----------------------------------------------------------
     def _score(self, cfg: "RoundConfig", items, teacher=None, adapter: str = "") -> evaluate.ScoreReport:

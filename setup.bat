@@ -99,4 +99,19 @@ echo.
 echo  ============================================
 echo   Setup finished. Double-click EasyDistill.bat.
 echo  ============================================
+echo.
+set /p ANSWER= Put a shortcut on the desktop too? [y/N] 
+if /i "%ANSWER%"=="y" (
+    powershell -NoProfile -Command ^
+      "$shell = New-Object -ComObject WScript.Shell;" ^
+      "$link = Join-Path ([Environment]::GetFolderPath('Desktop')) 'EasyDistill.lnk';" ^
+      "$s = $shell.CreateShortcut($link);" ^
+      "$s.TargetPath = '%~dp0EasyDistill.bat';" ^
+      "$s.WorkingDirectory = '%~dp0';" ^
+      "$s.IconLocation = 'shell32.dll,13';" ^
+      "$s.Description = 'EasyDistill - overnight topic distillation';" ^
+      "$s.Save();" ^
+      "Write-Host (' Shortcut created: ' + $link)"
+)
+echo.
 pause

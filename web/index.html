@@ -8,87 +8,157 @@
 </head>
 <body>
   <header>
-    <div>
+    <div class="brand">
+      <span class="mark">◆</span>
       <strong>EasyDistill</strong>
-      <span class="quiet">Overnight topic distillation</span>
     </div>
-    <div class="hud" id="hud">GPU …</div>
-    <button id="gear" class="ghost" type="button" aria-label="Settings">Settings</button>
+    <nav>
+      <button id="nav-new" class="tab active" type="button">New run</button>
+      <button id="nav-history" class="tab" type="button">History</button>
+    </nav>
+    <div class="hud" id="hud"><span class="dot" id="hud-dot"></span> GPU …</div>
+    <button id="gear" class="ghost" type="button">Settings</button>
   </header>
 
   <main>
-    <section id="screen-topic" class="screen">
-      <p class="step">1 of 4</p>
-      <h1>What should it learn overnight?</h1>
-      <input id="topic" type="text" placeholder="medieval history, Python, algebra" autofocus />
-      <p id="topic-help" class="quiet"></p>
-      <button id="to-models" class="primary" type="button">Next</button>
-    </section>
+    <!-- ============ NEW RUN ============ -->
+    <div id="view-new">
+      <ol class="steps" id="stepbar">
+        <li data-step="topic" class="active"><span>1</span> Topic</li>
+        <li data-step="models"><span>2</span> Models</li>
+        <li data-step="cap"><span>3</span> Budget</li>
+        <li data-step="start"><span>4</span> Start</li>
+      </ol>
 
-    <section id="screen-models" class="screen" hidden>
-      <p class="step">2 of 4</p>
-      <h1>Pick the student and the teacher</h1>
-      <label>Student model
-        <select id="student"></select>
-      </label>
-      <p id="student-note" class="quiet"></p>
-      <details id="unavailable-wrap" hidden>
-        <summary class="quiet">Models on this PC that cannot be trained here</summary>
-        <ul id="unavailable" class="quiet small"></ul>
-      </details>
-      <label>Teacher address
-        <input id="teacher-url" type="text" value="http://127.0.0.1:1234/v1" />
-      </label>
-      <label>Teacher model name
-        <input id="teacher-model" type="text" placeholder="Leave blank to use whatever LM Studio has loaded" />
-      </label>
-      <label>API key, only for a cloud teacher
-        <input id="api-key" type="password" placeholder="Stored on this PC, outside the project" />
-      </label>
-      <label class="check">
-        <input id="preferences" type="checkbox" />
-        Add preference rounds (slower, optional)
-      </label>
-      <p id="teacher-msg" class="quiet"></p>
-      <div class="row">
-        <button id="back-topic" class="ghost" type="button">Back</button>
-        <button id="test-teacher" class="ghost" type="button">Test teacher</button>
-        <button id="to-cap" class="primary" type="button">Next</button>
-      </div>
-    </section>
+      <section id="screen-topic" class="screen">
+        <h1>What should it learn overnight?</h1>
+        <p class="lede">Type any topic. A stronger model writes the lessons, and a small model learns them.</p>
+        <input id="topic" class="big" type="text" placeholder="medieval history, Python coding, algebra" autofocus />
+        <div class="chips" id="topic-chips">
+          <button type="button" class="chip">medieval history</button>
+          <button type="button" class="chip">Python coding</button>
+          <button type="button" class="chip">algebra</button>
+          <button type="button" class="chip">Roman Republic</button>
+          <button type="button" class="chip">cell biology</button>
+        </div>
+        <p id="topic-help" class="quiet"></p>
+        <div class="row">
+          <button id="to-models" class="primary" type="button">Next</button>
+        </div>
+      </section>
 
-    <section id="screen-cap" class="screen" hidden>
-      <p class="step">3 of 4</p>
-      <h1>Set a spending cap</h1>
-      <p class="quiet">A local teacher in LM Studio or Ollama costs $0. The run stops before the next call would pass this amount.</p>
-      <label>Cap in dollars
-        <input id="cap" type="number" min="0" step="0.5" value="2" />
-      </label>
-      <p id="estimate" class="quiet"></p>
-      <div class="row">
-        <button id="back-models" class="ghost" type="button">Back</button>
-        <button id="to-start" class="primary" type="button">Next</button>
-      </div>
-    </section>
+      <section id="screen-models" class="screen" hidden>
+        <h1>Pick the student and the teacher</h1>
+        <div class="grid2">
+          <div class="card">
+            <h2>Student <span class="quiet">the small model that learns</span></h2>
+            <select id="student"></select>
+            <p id="student-note" class="quiet"></p>
+            <details id="unavailable-wrap" hidden>
+              <summary class="quiet">Models on this PC that cannot be trained here</summary>
+              <ul id="unavailable" class="quiet small"></ul>
+            </details>
+            <label class="tight">Or type a Hugging Face repo id
+              <input id="student-repo" type="text" placeholder="Qwen/Qwen2.5-1.5B-Instruct" />
+            </label>
+          </div>
+          <div class="card">
+            <h2>Teacher <span class="quiet">writes the questions and grades</span></h2>
+            <label class="tight">Address
+              <input id="teacher-url" type="text" value="http://127.0.0.1:1234/v1" />
+            </label>
+            <label class="tight">Model name
+              <input id="teacher-model" type="text" placeholder="Leave blank to use whatever is loaded" />
+            </label>
+            <label class="tight">API key, only for a cloud teacher
+              <input id="api-key" type="password" placeholder="Stored on this PC, outside the project" />
+            </label>
+            <div class="row">
+              <button id="test-teacher" class="ghost small-btn" type="button">Test teacher</button>
+            </div>
+            <p id="teacher-msg" class="quiet"></p>
+          </div>
+        </div>
+        <div class="row split">
+          <button id="back-topic" class="ghost" type="button">Back</button>
+          <button id="to-cap" class="primary" type="button">Next</button>
+        </div>
+      </section>
 
-    <section id="screen-start" class="screen" hidden>
-      <p class="step">4 of 4</p>
-      <h1>Start the overnight run</h1>
-      <p id="summary"></p>
-      <div class="row">
-        <button id="back-cap" class="ghost" type="button">Back</button>
-        <button id="start" class="primary" type="button">Start overnight run</button>
-      </div>
-      <p id="start-msg" class="quiet"></p>
-    </section>
+      <section id="screen-cap" class="screen" hidden>
+        <h1>Set a budget and options</h1>
+        <div class="grid2">
+          <div class="card">
+            <h2>Spending cap</h2>
+            <p class="quiet">A teacher on this PC costs $0. A cloud teacher stops before the next call would pass this cap.</p>
+            <input id="cap" class="big" type="number" min="0" step="0.5" value="2" />
+            <p id="estimate" class="quiet"></p>
+          </div>
+          <div class="card">
+            <h2>Options</h2>
+            <label class="check"><input id="preferences" type="checkbox" /> Preference rounds <span class="quiet">(slower, often better)</span></label>
+            <label class="check"><input id="use-reference" type="checkbox" /> Use my books as reference notes</label>
+            <details>
+              <summary class="quiet">Advanced</summary>
+              <label class="tight">Rounds
+                <input id="rounds" type="number" min="1" max="12" value="1" />
+              </label>
+              <label class="tight">Epochs
+                <input id="epochs" type="number" min="0.2" max="5" step="0.2" value="1" />
+              </label>
+              <label class="tight">Learning rate
+                <input id="lr" type="number" step="0.00001" value="0.0001" />
+              </label>
+              <label class="tight">Questions to write
+                <input id="pairs" type="number" min="10" max="2000" step="10" value="200" />
+              </label>
+            </details>
+          </div>
+        </div>
+        <div class="row split">
+          <button id="back-models" class="ghost" type="button">Back</button>
+          <button id="to-start" class="primary" type="button">Next</button>
+        </div>
+      </section>
 
+      <section id="screen-start" class="screen" hidden>
+        <h1>Start the overnight run</h1>
+        <div class="card summary" id="summary"></div>
+        <p id="start-msg"></p>
+        <div class="row split">
+          <button id="back-cap" class="ghost" type="button">Back</button>
+          <button id="start" class="primary big-btn" type="button">Start overnight run</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- ============ PROGRESS ============ -->
     <section id="screen-progress" class="screen" hidden>
-      <p class="step">Running</p>
-      <h1 id="progress-title">Working overnight</h1>
-      <p id="progress-msg">Starting…</p>
+      <div class="progress-head">
+        <div>
+          <p class="step">Running</p>
+          <h1 id="progress-title">Working</h1>
+        </div>
+        <button id="stop" class="danger" type="button">Stop</button>
+      </div>
+      <p id="progress-msg" class="lede">Starting…</p>
       <div class="meter"><span id="meter"></span></div>
+      <div class="stats">
+        <div><span>Round</span><strong id="stat-round">—</strong></div>
+        <div><span>Questions</span><strong id="stat-pairs">—</strong></div>
+        <div><span>Spent</span><strong id="stat-spent">—</strong></div>
+        <div><span>Best score</span><strong id="stat-score">—</strong></div>
+      </div>
+      <h2>Stages</h2>
+      <ul class="timeline" id="timeline"></ul>
+      <div class="scores" id="live-scores" hidden>
+        <div><span>Before</span><strong id="live-before">—</strong></div>
+        <div><span>After</span><strong id="live-after">—</strong></div>
+        <div><span>General</span><strong id="live-general">—</strong></div>
+      </div>
     </section>
 
+    <!-- ============ RESULTS ============ -->
     <section id="screen-results" class="screen" hidden>
       <p class="step">Morning</p>
       <h1>Before and after</h1>
@@ -99,26 +169,42 @@
         <div><span>General</span><strong id="score-general">—</strong></div>
       </div>
       <p id="results-msg"></p>
+      <div class="row">
+        <button id="again" class="ghost" type="button">New run</button>
+        <button id="back-history" class="ghost" type="button">All runs</button>
+      </div>
+      <h2>Answers side by side</h2>
       <div id="answers"></div>
       <h2>Take it into Ollama or LM Studio</h2>
-      <label>Saved model
-        <select id="adapter"></select>
-      </label>
-      <div class="row">
-        <button id="export" class="primary" type="button">Export to GGUF</button>
+      <div class="card">
+        <label class="tight">Saved model
+          <select id="adapter"></select>
+        </label>
+        <div class="row">
+          <button id="export" class="primary" type="button">Export to GGUF</button>
+        </div>
+        <p id="export-msg" class="quiet"></p>
       </div>
-      <p id="export-msg" class="quiet"></p>
-      <div id="answers"></div>
+    </section>
+
+    <!-- ============ HISTORY ============ -->
+    <section id="screen-history" class="screen" hidden>
+      <div class="progress-head">
+        <div>
+          <p class="step">Saved runs</p>
+          <h1>History</h1>
+        </div>
+        <button id="history-new" class="ghost" type="button">New run</button>
+      </div>
+      <p class="quiet">Every run is saved on this PC, including one that crashed or was stopped.</p>
+      <div id="history-list"></div>
     </section>
   </main>
 
   <dialog id="settings">
     <form method="dialog">
       <h2>Settings</h2>
-      <p class="quiet">
-        API keys stay in your Windows user folder. This server only listens on
-        this computer.
-      </p>
+      <p class="quiet">API keys stay in your Windows user folder. This server only listens on this computer.</p>
       <label>Teacher address
         <input id="set-url" type="text" />
       </label>
@@ -126,11 +212,9 @@
         <input id="set-model" type="text" placeholder="Leave blank to use whatever is loaded" />
       </label>
       <label>Cloud API key
-        <input id="set-key" type="password" placeholder="Not needed for a local teacher" />
+        <input id="set-key" type="password" placeholder="Leave blank to keep the saved key" />
       </label>
-      <p class="quiet">
-        Prices are dollars per million tokens. A teacher on this PC is free.
-      </p>
+      <p class="quiet">Prices are dollars per million tokens. A teacher on this PC is free.</p>
       <label>Model price row (for example gpt-4o-mini)
         <input id="set-price-name" type="text" />
       </label>
@@ -142,10 +226,9 @@
           <input id="set-price-out" type="number" step="0.01" min="0" />
         </label>
       </div>
-      <p id="settings-price-msg" class="quiet"></p>
-      <div class="row">
-        <button id="save-settings" class="primary" type="button">Save</button>
+      <div class="row split">
         <button value="close" class="ghost" type="submit">Close</button>
+        <button id="save-settings" class="primary" type="button">Save</button>
       </div>
       <p id="settings-msg" class="quiet"></p>
     </form>
