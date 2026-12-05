@@ -295,18 +295,37 @@
       <label>Cloud API key
         <input id="set-key" type="password" placeholder="Leave blank to keep the saved key" />
       </label>
-      <p class="quiet">Prices are dollars per million tokens. A teacher on this PC is free.</p>
-      <label>Model price row (for example gpt-4o-mini)
-        <input id="set-price-name" type="text" />
+      <hr class="rule" />
+      <h2>Student model</h2>
+      <p class="quiet small">The small model that gets trained. This is the same list as the run screen.</p>
+      <label class="tight">Default student
+        <select id="set-student"></select>
+      </label>
+      <p id="set-student-note" class="quiet small"></p>
+      <hr class="rule" />
+      <h2>Model prices</h2>
+      <p class="quiet small">
+        Dollars per <b>one million tokens</b>. A teacher on this PC is free. The cap is
+        checked before every call using these numbers, so they need to match your
+        provider's pricing page.
+      </p>
+      <div id="price-list" class="price-list"></div>
+      <label class="tight">Model name (exactly as the teacher reports it)
+        <input id="set-price-name" type="text" placeholder="deepseek-chat" />
       </label>
       <div class="row">
-        <label>Prompt
-          <input id="set-price-in" type="number" step="0.01" min="0" />
+        <label class="tight">Input, $ per 1M tokens
+          <input id="set-price-in" type="number" step="0.01" min="0" placeholder="0.27" />
         </label>
-        <label>Completion
-          <input id="set-price-out" type="number" step="0.01" min="0" />
+        <label class="tight">Output, $ per 1M tokens
+          <input id="set-price-out" type="number" step="0.01" min="0" placeholder="1.10" />
         </label>
       </div>
+      <div class="row">
+        <button id="add-price" class="ghost small-btn" type="button">Save this price</button>
+        <button id="remove-price" class="ghost small-btn" type="button">Remove the name in the box</button>
+      </div>
+      <p id="price-msg" class="quiet small"></p>
       <div class="row split">
         <button value="close" class="ghost" type="submit">Close</button>
         <button id="save-settings" class="primary" type="button">Save</button>

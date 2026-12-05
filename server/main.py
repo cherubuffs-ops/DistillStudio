@@ -171,6 +171,7 @@ class SettingsUpdate(BaseModel):
     teacher_url: str | None = None
     teacher_model: str | None = None
     api_key: str | None = None
+    student: str | None = None
     price_table: dict[str, dict[str, float]] | None = None
     fact_sources: dict | None = None
     grader: dict | None = None
@@ -192,6 +193,11 @@ def save_settings(body: SettingsUpdate) -> dict:
         updates["coach_base_url"] = url
     if body.teacher_model is not None:
         updates["coach_model"] = body.teacher_model.strip()
+    if body.student:
+        chosen = body.student.strip()
+        if chosen not in config.MODELS:
+            return {"ok": False, "message": "Pick a student model from the list."}
+        updates["last_model"] = chosen
     if body.api_key:
         updates["coach_api_key"] = body.api_key.strip()
 
@@ -227,6 +233,22 @@ def save_settings(body: SettingsUpdate) -> dict:
         updates["grader"] = current
 
     config.save_settings(updates)
+    return {"ok": True, "settings": _public_settings()}
+
+
+@app.post("/api/settings/price/remove")
+def remove_price(body: dict) -> dict:
+    """Delete one price row, so a wrong or stale price cannot linger."""
+    name = str(body.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "message": "Type the model name you want to remove."}
+    if name.lower() == "local":
+        return {"ok": False, "message": "The local price row is built in and cannot be removed."}
+    table = dict(config.load_settings().get("price_table") or {})
+    if name not in table:
+        return {"ok": False, "message": f"There is no saved price for {name}."}
+    table.pop(name, None)
+    config.save_settings({"price_table": table})
     return {"ok": True, "settings": _public_settings()}
 
 

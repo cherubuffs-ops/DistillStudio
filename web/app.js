@@ -755,12 +755,14 @@ $("gear").onclick = async () => {
   $("set-url").value = data.teacher_url;
   $("set-model").value = data.teacher_model;
   $("set-key").value = "";
-  const prices = data.price_table || {};
-  const first = Object.keys(prices).find((key) => key !== "local") || "gpt-4o-mini";
-  const row = prices[first] || { prompt: 0, completion: 0 };
-  $("set-price-name").value = first;
-  $("set-price-in").value = row.prompt;
-  $("set-price-out").value = row.completion;
+  fillStudentPicker($("set-student"), data.students, data.student);
+  $("set-student-note").textContent =
+    "This only sets which student is picked by default; the run screen still lets you change it.";
+  renderPriceList(data.price_table || {});
+  $("set-price-name").value = "";
+  $("set-price-in").value = "";
+  $("set-price-out").value = "";
+  $("price-msg").textContent = "";
   const sources = data.fact_sources || {};
   $("set-sources").value = sources.mode || "wikipedia";
   $("set-sites").value = (sources.sites || []).join("\n");
@@ -774,6 +776,98 @@ $("gear").onclick = async () => {
   $("settings-msg").textContent = "";
   $("settings").showModal();
   loadDisk();
+};
+
+function fillStudentPicker(select, students, current) {
+  select.innerHTML = "";
+  for (const name of students || []) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    if (name === current) option.selected = true;
+    select.appendChild(option);
+  }
+}
+
+function renderPriceList(table) {
+  const box = $("price-list");
+  box.innerHTML = "";
+  const names = Object.keys(table || {}).filter((name) => name !== "local").sort();
+  if (!names.length) {
+    box.innerHTML = '<p class="quiet small">No prices saved yet.</p>';
+    return;
+  }
+  for (const name of names) {
+    const row = table[name] || {};
+    const item = document.createElement("div");
+    item.className = "price-row";
+    item.innerHTML = `
+      <span class="price-name">${escapeHtml(name)}</span>
+      <span class="quiet small">in $${Number(row.prompt || 0).toFixed(2)} · out $${Number(row.completion || 0).toFixed(2)} per 1M</span>
+      <button class="ghost small-btn" type="button">Edit</button>`;
+    item.querySelector("button").onclick = () => {
+      $("set-price-name").value = name;
+      $("set-price-in").value = Number(row.prompt || 0);
+      $("set-price-out").value = Number(row.completion || 0);
+      $("price-msg").textContent = `Editing ${name}. Change the numbers and press Save this price.`;
+    };
+    box.appendChild(item);
+  }
+}
+
+$("add-price").onclick = async () => {
+  const name = $("set-price-name").value.trim();
+  const promptPrice = Number($("set-price-in").value);
+  const answerPrice = Number($("set-price-out").value);
+  const msg = $("price-msg");
+  if (!name) {
+    msg.textContent = "Type the model name exactly as the teacher reports it.";
+    $("set-price-name").focus();
+    return;
+  }
+  if (!Number.isFinite(promptPrice) || !Number.isFinite(answerPrice) || promptPrice < 0 || answerPrice < 0) {
+    msg.textContent = "Enter a number for both input and output, zero or more.";
+    return;
+  }
+  if (promptPrice === 0 && answerPrice === 0) {
+    msg.textContent =
+      "Both prices are zero. That makes this model look free; if it is a cloud teacher, enter its real prices.";
+    return;
+  }
+  msg.textContent = "Saving…";
+  const data = await fetch("/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ price_table: { [name]: { prompt: promptPrice, completion: answerPrice } } }),
+  }).then((r) => r.json());
+  if (!data.ok) {
+    msg.textContent = data.message;
+    return;
+  }
+  renderPriceList(data.settings.price_table || {});
+  msg.textContent =
+    `Saved ${name}: $${promptPrice.toFixed(2)} in and $${answerPrice.toFixed(2)} out per 1M tokens. ` +
+    `One million in and one million out now costs $${(promptPrice + answerPrice).toFixed(2)}.`;
+};
+
+$("remove-price").onclick = async () => {
+  const name = $("set-price-name").value.trim();
+  const msg = $("price-msg");
+  if (!name) {
+    msg.textContent = "Type the model name you want to remove.";
+    return;
+  }
+  const data = await fetch("/api/settings/price/remove", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  }).then((r) => r.json());
+  if (!data.ok) {
+    msg.textContent = data.message;
+    return;
+  }
+  renderPriceList(data.settings.price_table || {});
+  msg.textContent = `Removed the price for ${name}.`;
 };
 
 $("set-grader").onchange = () => {
@@ -802,13 +896,6 @@ $("cleanup").onclick = async () => {
 
 $("save-settings").onclick = async () => {
   const msg = $("settings-msg");
-  const name = $("set-price-name").value.trim();
-  const priceIn = Number($("set-price-in").value || 0);
-  const priceOut = Number($("set-price-out").value || 0);
-  if (name && (priceIn < 0 || priceOut < 0)) {
-    msg.textContent = "Prices cannot be negative.";
-    return;
-  }
   msg.textContent = "Saving…";
   const data = await fetch("/api/settings", {
     method: "POST",
@@ -817,7 +904,7 @@ $("save-settings").onclick = async () => {
       teacher_url: $("set-url").value.trim(),
       teacher_model: $("set-model").value.trim(),
       api_key: $("set-key").value,
-      price_table: name ? { [name]: { prompt: priceIn, completion: priceOut } } : {},
+      student: $("set-student").value,
       fact_sources: {
         mode: $("set-sources").value,
         wikipedia: $("set-sources").value !== "off",
