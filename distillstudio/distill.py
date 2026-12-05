@@ -467,7 +467,11 @@ class DistillJob:
                     # the whole time the teacher is resident on the card.
                     record_teacher_vram(_teacher_usage_gb(teacher))
                 items = evaluate.ensure_topic_test(
-                    cfg.topic.strip(), teacher, rounds=int(cfg.rounds), budget=ledger
+                    cfg.topic.strip(),
+                    teacher,
+                    rounds=int(cfg.rounds),
+                    budget=ledger,
+                    should_stop=self._stop.is_set,
                 )
                 if local_teacher:
                     record_teacher_vram(_teacher_usage_gb(teacher))
@@ -491,15 +495,29 @@ class DistillJob:
                             settings_now,
                             budget=ledger,
                             log=lambda m: setattr(self.state, "message", m),
+                            should_stop=self._stop.is_set,
                         )
                         evaluate.save_topic_test(cfg.topic.strip(), items)
                     # A key check, so a question the teacher contradicts is caught
                     # before any training time is spent on it.
                     ungrounded = [i for i in items if i.group == "topic" and i.label == "source-backed"]
-                    if ungrounded:
+                    if ungrounded and not self._stop.is_set():
                         st.message = "Checking that the teacher agrees with its own keys..."
-                        items = evaluate.answer_key_check(items, teacher, budget=ledger)
+                        items = evaluate.answer_key_check(
+                            items, teacher, budget=ledger, should_stop=self._stop.is_set
+                        )
                         evaluate.save_topic_test(cfg.topic.strip(), items)
+
+                # Stop must be honoured before any round begins. Every long step
+                # above now checks the flag, so reaching here means the user asked
+                # to stop while the quiz was being written. There is no round to
+                # finish, so end the run here rather than continuing into training.
+                if self._stop.is_set():
+                    st.message = "Stopped by the user."
+                    st.complete = True
+                    st.running = False
+                    self._save()
+                    return
 
             # Stop here so the quiz can be read and edited before any training
             # time is spent. A quiz that has already been labelled by the source
@@ -860,6 +878,12 @@ class DistillJob:
         try:
             total_items = max(1, len(items))
             for answered, item in enumerate(items, start=1):
+                # Stop has to work here. This loop answers every quiz question,
+                # which took minutes on a 40-question quiz; ignoring the flag
+                # meant pressing Stop did nothing at all until it finished, so
+                # the screen looked hung and no new run could start.
+                if self._stop.is_set():
+                    break
                 self._set_progress(answered, total_items, "answers")
                 # 512 tokens, not 180: a reasoned answer that gets cut off before
                 # it states a required fact would be marked wrong for no reason.
@@ -879,6 +903,7 @@ class DistillJob:
                 teacher,
                 budget=ledger,
                 on_progress=lambda done, total: self._set_progress(done, total, "graded"),
+                should_stop=self._stop.is_set,
             )
             if ledger is not None:
                 self.state.spent_usd = ledger.spent

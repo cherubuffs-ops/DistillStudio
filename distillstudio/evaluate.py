@@ -612,6 +612,7 @@ def score_answers(
     teacher,
     budget=None,
     on_progress=None,
+    should_stop=None,
 ) -> ScoreReport:
     """
     Score prepared answers. The student model must already be unloaded.
@@ -623,6 +624,10 @@ def score_answers(
     `on_progress(done, total)` is called after each answer is graded. Grading a
     couple of hundred answers one at a time by teacher took long enough that the
     screen looked frozen, so the caller can show a live count.
+
+    `should_stop()` is checked before each answer. Grading was where Stop was
+    least responsive: a 40-question quiz is 40 separate teacher calls, so the
+    flag has to be honoured inside this loop, not only between stages.
     """
     topic_points: list[float] = []
     general_points: list[float] = []
@@ -632,6 +637,8 @@ def score_answers(
     unscored = 0
     total = len(list(zip(items, replies)))
     for index, (item, reply) in enumerate(zip(items, replies), start=1):
+        if should_stop is not None and should_stop():
+            break
         checks: dict = {}
         points: float | None
         if item.method == "exact" or item.kind in {"short", "math", "general"} and item.method != "judge":
@@ -765,13 +772,24 @@ Do not explain, do not add caveats, just answer.
 Question: {q}"""
 
 
-def ground_quiz(items: list[TestItem], teacher, settings: dict, budget=None, log=None) -> list[TestItem]:
+def ground_quiz(
+    items: list[TestItem],
+    teacher,
+    settings: dict,
+    budget=None,
+    log=None,
+    should_stop=None,
+) -> list[TestItem]:
     """
     Replace teacher-written keys with keys grounded in real sources.
 
     Runs once, when the quiz is written. Every topic item ends up labelled
     source-backed, computed, or unverified, and the label comes from the
     evidence, never from the model claiming it is right.
+
+    `should_stop()` is checked before each item. This pass makes one source lookup
+    and one teacher call per question, so a 40-question quiz is dozens of network
+    round trips; without the check, Stop appeared to do nothing here.
     """
     from . import sources as src
     from .data_gen import _extract_json
@@ -779,6 +797,10 @@ def ground_quiz(items: list[TestItem], teacher, settings: dict, budget=None, log
     log = log or (lambda _m: None)
     out: list[TestItem] = []
     for item in items:
+        if should_stop is not None and should_stop():
+            # Keep what has not been checked yet, so nothing is silently lost.
+            out.append(item)
+            continue
         if item.group != "topic":
             out.append(item)
             continue
@@ -890,7 +912,7 @@ def ground_quiz(items: list[TestItem], teacher, settings: dict, budget=None, log
     return out
 
 
-def answer_key_check(items: list[TestItem], teacher, budget=None) -> list[TestItem]:
+def answer_key_check(items: list[TestItem], teacher, budget=None, should_stop=None) -> list[TestItem]:
     """
     Ask the teacher every source-backed question again without showing the key.
 
@@ -899,6 +921,8 @@ def answer_key_check(items: list[TestItem], teacher, budget=None) -> list[TestIt
     a source of truth.
     """
     for item in items:
+        if should_stop is not None and should_stop():
+            break
         if item.group != "topic" or item.label != "source-backed":
             continue
         prompt = CHECK_PROMPT.replace("{q}", item.question)
@@ -940,6 +964,7 @@ def ensure_topic_test(
     n_open_round2: int = 6,
     n_short_round2: int = 4,
     budget=None,
+    should_stop=None,
 ) -> list[TestItem]:
     """
     Create the held-out quiz once. Later calls return the same file.
@@ -980,6 +1005,10 @@ def ensure_topic_test(
             batches.append((n_open_round2, n_short_round2))
 
     for want_open, want_short in batches:
+        # Writing the quiz is two teacher calls of up to 1,800 tokens each, so it
+        # is one of the slowest single steps. Check the flag between batches.
+        if should_stop is not None and should_stop():
+            break
         prompt = (
             HELD_OUT_PROMPT.replace("{topic}", topic)
             .replace("{avoid}", avoid)

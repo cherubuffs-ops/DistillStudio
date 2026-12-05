@@ -107,14 +107,18 @@ def _reconcile_runs() -> None:
     except Exception:
         pass
 GPU = GpuMonitor()
+# The job this server process is running, if any. Created fresh for every run
+# that starts after the previous one finished: reusing a finished job meant its
+# state (the old topic, old scores, old stages) was handed to the next run, so a
+# new topic showed the previous run's numbers and the run could not be started.
 _JOB = None
 
 
-def _job():
+def _job(fresh: bool = False):
     global _JOB
-    if _JOB is None:
-        from distillstudio.distill import DistillJob
+    from distillstudio.distill import DistillJob
 
+    if fresh or _JOB is None:
         _JOB = DistillJob()
     return _JOB
 
@@ -370,7 +374,17 @@ def friendly_teacher_error(exc: Exception, url: str) -> str:
     hint about what to do, which is the first wall a new user hits.
     """
     text = str(exc).strip().rstrip(".")
-    lowered = text.lower()
+    # The OpenAI client puts the useful sentence in .body, not in str(exc), which
+    # is only "Error code: 400". Without this every cloud failure read as a bare
+    # status code with no explanation.
+    body = getattr(exc, "body", None)
+    detail = ""
+    if isinstance(body, dict):
+        detail = str(body.get("error") or body.get("message") or body.get("detail") or "")
+    elif isinstance(body, str):
+        detail = body
+    detail = detail.strip().rstrip(".")
+    lowered = f"{text} {detail}".lower()
     local = "127.0.0.1" in url or "localhost" in url
     if "connection" in lowered or "refused" in lowered or "timed out" in lowered:
         if local:
@@ -383,16 +397,25 @@ def friendly_teacher_error(exc: Exception, url: str) -> str:
             "Could not reach that teacher address. Check the URL and your internet "
             f"connection. Details: {text}"
         )
-    if "401" in text or "invalid api key" in lowered or "unauthorized" in lowered:
-        return "The teacher rejected the API key. Paste a valid key in Settings."
-    if "404" in text or "not found" in lowered:
+    if (
+        "401" in text
+        or "403" in text
+        or "invalid api key" in lowered
+        or "incorrect api key" in lowered
+        or "unauthorized" in lowered
+        or "invalid_api_key" in lowered
+    ):
+        return "The teacher rejected the API key. Paste a valid key in Settings, then press Test again."
+    if "404" in text or "not found" in lowered or "does not exist" in lowered:
         return (
             "That address answered but does not know the model name. Type the model name "
-            "exactly as the teacher lists it, or leave the box blank to use whatever is loaded."
+            "exactly as the teacher lists it."
         )
     if "429" in text or "rate limit" in lowered:
         return "The teacher is rate limiting or out of credit. Try again later or top up the account."
-    return f"The teacher call failed: {text}"
+    # Show the provider's own sentence when there is one: "Error code: 400" alone
+    # tells a non-coder nothing they can act on.
+    return f"The teacher call failed: {detail or text}"
 
 
 @app.post("/api/teacher/test")
@@ -401,15 +424,25 @@ def test_teacher(body: RunRequest) -> dict:
 
     try:
         teacher = Teacher(body.teacher_url, body.teacher_model, body.api_key, timeout=20.0)
+        local = _is_local_url(body.teacher_url)
         note = ""
         if not body.teacher_model:
             found = teacher.list_models()
             if not found:
+                if local:
+                    return {
+                        "ok": False,
+                        "message": (
+                            "LM Studio is running but no model is loaded. Load one, then press "
+                            "Test again. (Ollama users: run 'ollama serve' and pull a model first.)"
+                        ),
+                    }
                 return {
                     "ok": False,
                     "message": (
-                        "LM Studio is running but no model is loaded. Load one, then press "
-                        "Test again. (Ollama users: run 'ollama serve' and pull a model first.)"
+                        "That cloud teacher answered but listed no models. Type the model "
+                        "name exactly as your provider writes it, for example "
+                        "'grok-4.5' or 'gpt-4o-mini'."
                     ),
                 }
             teacher = Teacher(body.teacher_url, found[0], body.api_key, timeout=20.0)
@@ -427,8 +460,9 @@ def test_teacher(body: RunRequest) -> dict:
                 "ok": False,
                 "model": teacher.model,
                 "message": (
-                    f"{teacher.model} is loaded but returned an empty reply. If it is a "
-                    "reasoning model it may be spending its budget on hidden thinking."
+                    f"The teacher connected but sent nothing back. If it is a reasoning "
+                    "model it may be spending its whole budget on hidden thinking; try a "
+                    "non-reasoning model, or raise the reply budget."
                 ),
             }
         speed = teacher.tokens_per_second
@@ -437,11 +471,21 @@ def test_teacher(body: RunRequest) -> dict:
             # 4096 is the smallest context measured to work. Advising a *lower*
             # number here would break long replies, so the advice is to keep 4096
             # and shrink the model or its context only if it will not load.
-            tip = (
-                f" This is slow ({speed:.0f} tokens/sec). Keep the context at 4096 in "
-                "LM Studio; if the model will not fit, use a smaller teacher. A "
-                "1,000-question run may take hours."
-            )
+            # This only makes sense for a teacher on this PC: a cloud teacher has
+            # no LM Studio window to change, and telling its user to open one was
+            # confusing.
+            if local:
+                tip = (
+                    f" This is slow ({speed:.0f} tokens/sec). Keep the context at 4096 in "
+                    "LM Studio; if the model will not fit, use a smaller teacher. A "
+                    "1,000-question run may take hours."
+                )
+            else:
+                tip = (
+                    f" This is slow ({speed:.0f} tokens/sec) for a cloud model. "
+                    "A 1,000-question run may take a while; a smaller or faster "
+                    "cloud model would finish sooner."
+                )
         return {
             "ok": True,
             "model": teacher.model,
@@ -471,9 +515,13 @@ def start_run(body: RunRequest) -> dict:
         return {"ok": False, "message": "Pick a student model from the list."}
     if body.cap_usd < 0:
         return {"ok": False, "message": "The dollar cap cannot be negative."}
+    # A finished job keeps its state forever, so a new run would inherit the old
+    # topic, scores and graded answers. Only reuse the job object while it is
+    # genuinely still working.
     job = _job()
     if job.running:
-        return {"ok": False, "message": "A run is already going."}
+        return {"ok": False, "message": "A run is already going. Stop it first, or wait for it to finish."}
+    job = _job(fresh=True)
     try:
         from distillstudio.data_gen import Teacher
         from distillstudio.distill import RoundConfig

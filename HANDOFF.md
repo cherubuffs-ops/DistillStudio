@@ -292,6 +292,40 @@ Two related fixes:
 `tools/exact_match_check.py` locks all of it, including the two literal answers from
 the run that scored 10.0.
 
+### 4.24 One job object per server is fine; one job object per *run* is not
+`_job()` built a single `DistillJob` and reused it for the life of the process. A
+finished run keeps its whole state (topic, scores, stages, graded rows), so starting
+a new topic showed the previous run's numbers and the only way to run anything else
+was to restart the server. `start_run` now asks for `_job(fresh=True)` once the
+current job has stopped or finished, and only reuses it while it is genuinely
+working. `plan_run` already refused to carry state across topics, so the leak was
+the reused job object, not the resume logic.
+
+### 4.25 Stop has to be checked inside every long loop
+Pressing Stop during scoring did nothing: `_score` answers every quiz question and
+then grades every one, and the flag was only read between stages. On a 40-question
+quiz that is up to 80 teacher calls, so the screen looked hung and a new run stayed
+blocked behind the old one. Stop is now checked in:
+- answering (`_score`), before each answer;
+- grading (`score_answers(should_stop=...)`), before each answer;
+- writing the quiz (`ensure_topic_test`), between batches;
+- source grounding (`ground_quiz`), before each item;
+- the key check (`answer_key_check`), before each item.
+
+Measured: Stop went from "minutes, then it finished anyway" to **4 seconds**.
+A stop that arrives before any round starts ends the run (`complete = True`) rather
+than falling into training. `tools/run_isolation_check.py` proves a set flag grades
+nothing and an unset flag still grades everything.
+
+### 4.26 Never describe a cloud teacher in LM Studio's terms
+"Test teacher" against xAI answered *"LM Studio is running but no model is loaded"*
+and then advised changing the context in LM Studio, which is nonsense for a cloud
+model. The no-model message, the slow-teacher tip, and the empty-reply message are
+now split on whether the address is local. The OpenAI client's useful sentence lives
+in `exc.body`, not `str(exc)`, so `friendly_teacher_error` reads it: a bad key now
+says "rejected the API key" instead of "Error code: 400", and an unexplained failure
+quotes the provider's own words.
+
 ---
 
 ## 5. Project Gutenberg

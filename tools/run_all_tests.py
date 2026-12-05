@@ -22,6 +22,7 @@ SUITES = [
     ("video memory attribution", "tools/vram_attribution_check.py"),
     ("live progress", "tools/progress_check.py"),
     ("exact answer marking", "tools/exact_match_check.py"),
+    ("run isolation and stop", "tools/run_isolation_check.py"),
 ]
 
 
