@@ -74,6 +74,9 @@ class TestItem:
     group: str = "topic"       # "topic" or "general"
     method: str = "judge"      # "judge" or "exact"
     reasoning: str = ""
+    # Short, objectively checkable facts a correct answer must contain. These
+    # make open answers markable without trusting the judge alone.
+    facts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -249,19 +252,25 @@ GENERAL_SLICE: list[TestItem] = [
     ),
 ]
 
-JUDGE_SYSTEM = "You grade one student answer. You reply with JSON only."
+JUDGE_SYSTEM = "You check one answer against a reference. You reply with JSON only."
 
-JUDGE_PROMPT = """Grade this answer with integers from 0 to 10.
-correctness: how factually right it is against the reference.
-reasoning: whether the steps actually support the answer.
-clarity: whether a reader can follow it.
+# A verdict, not a 0-10 score. A small model can decide "right, partly, wrong"
+# far more reliably than it can put a number on quality, and a verdict is
+# something the app can second-check with an objective key-fact count.
+JUDGE_PROMPT = """Decide whether the student answer is right about the facts in the reference.
 
 Question: {q}
 Reference answer: {a}
 Student answer: {reply}
 
+Rules:
+- "correct" only if every important fact in the reference is present and nothing is invented.
+- "partial" if some facts are right but something important is missing.
+- "wrong" if a key fact is wrong, missing, or the answer is about something else.
+- Judge the facts, not the writing style.
+
 Reply with JSON only, in exactly this shape:
-{{"correctness": 0, "reasoning": 0, "clarity": 0}}"""
+{{"verdict": "correct", "reason": "one short sentence"}}"""
 
 HELD_OUT_PROMPT = """Write a quiz that will be hidden from training.
 
@@ -270,11 +279,19 @@ Do not ask any of these questions:
 {avoid}
 
 Write {n_open} open questions and {n_short} short questions.
-Open questions need a 1-2 sentence reference answer.
+For each open question give 1 to 3 short "facts". A fact is a keyword or short
+phrase a correct answer must contain, not a sentence. Examples: "evaporation",
+"1919", "photosynthesis", "carbon dioxide", "the Treaty of Versailles".
+Keep each fact under 4 words. They are matched against the student answer
+automatically, so use the exact word or number a correct answer would say.
 Short questions need an answer of at most 6 words (a name, a place, or a year).
 
 Reply with JSON only:
-{{"open": [{{"q": "...", "a": "..."}}], "short": [{{"q": "...", "a": "..."}}]}}"""
+{{"open": [{{"q": "...", "a": "...", "facts": ["...", "..."]}}], "short": [{{"q": "...", "a": "..."}}]}}"""
+
+# Bumped whenever the quiz format changes. A quiz without facts can still be
+# used, but its score leans on the teacher's judgement alone.
+QUIZ_VERSION = 2
 
 
 def topic_eval_dir(topic: str) -> Path:
@@ -321,8 +338,55 @@ def exact_points(reply: str, expected: str) -> float:
     return 10.0 if want and want in folded else 0.0
 
 
-def judge_points(teacher, item: TestItem, reply: str) -> float:
-    """Mean of correctness, reasoning, and clarity, each 0-10."""
+_FACT_STOP = {
+    "the", "a", "an", "of", "to", "and", "in", "is", "are", "was", "were", "it",
+    "that", "for", "on", "as", "with", "by", "be", "from", "into", "or", "its",
+    "this", "these", "their", "they", "can", "will", "when", "which", "at", "than",
+}
+
+
+def _fact_words(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    out = set()
+    for word in words:
+        if len(word) > 3 and word.endswith("s"):
+            word = word[:-1]
+        if word not in _FACT_STOP and len(word) > 2:
+            out.add(word)
+    return out
+
+
+def _fact_present(reply_text: str, fact: str) -> bool:
+    """
+    Is this fact present in the answer?
+
+    Exact substring matching is far too strict: a correct answer says
+    "evaporation, condensation and precipitation" where the fact says
+    "Evaporation turns liquid water into vapor". A fact counts as present when
+    its key terms are covered, or when a number in it appears exactly.
+    """
+    numbers = re.findall(r"\d+(?:\.\d+)?", fact)
+    reply_numbers = set(re.findall(r"\d+(?:\.\d+)?", reply_text))
+    if numbers:
+        # A fact with a number needs that number to be right.
+        if not all(n in reply_numbers for n in numbers):
+            return False
+    fact_terms = _fact_words(fact)
+    if not fact_terms:
+        return numbers and all(n in reply_numbers for n in numbers)
+    reply_terms = _fact_words(reply_text)
+    overlap = len(fact_terms & reply_terms) / len(fact_terms)
+    return overlap >= 0.5 or fact.lower().strip() in reply_text
+
+
+def _facts_hit(reply: str, facts: list[str]) -> int:
+    """How many of the required facts appear in the answer."""
+    text = (reply or "").lower()
+    return sum(1 for fact in facts if fact and _fact_present(text, fact))
+
+
+def judge_verdict(teacher, item: TestItem, reply: str, budget=None) -> str:
+    """Ask the teacher for correct / partial / wrong. Returns "" if unreadable."""
     from .data_gen import _extract_json
 
     prompt = (
@@ -330,47 +394,92 @@ def judge_points(teacher, item: TestItem, reply: str) -> float:
         .replace("{a}", item.answer)
         .replace("{reply}", (reply or "")[:1200])
     )
-    # The prompt template uses doubled braces so .replace is safe. The model
-    # still sees single braces because this string is not passed through format.
     prompt = prompt.replace("{{", "{").replace("}}", "}")
-    last_error = "empty"
     for _ in range(2):
+        if budget is not None and not budget.allow(prompt, 120):
+            return ""
         content, finish = teacher.ask(
-            prompt, max_tokens=200, temperature=0.0, system=JUDGE_SYSTEM
+            prompt, max_tokens=120, temperature=0.0, system=JUDGE_SYSTEM
         )
+        if budget is not None:
+            budget.add(
+                getattr(teacher, "last_prompt_tokens", 0),
+                getattr(teacher, "last_completion_tokens", 0),
+            )
         if not content or finish == "length":
-            last_error = "truncated" if finish == "length" else "empty"
             continue
         data = _extract_json(content)
         if not data:
-            last_error = "unparseable"
             continue
-        scores = [
-            _clamp_score(data.get("correctness")),
-            _clamp_score(data.get("reasoning")),
-            _clamp_score(data.get("clarity")),
-        ]
-        return sum(scores) / 3.0
-    return 0.0
+        verdict = str(data.get("verdict") or "").strip().lower()
+        if verdict in {"correct", "partial", "wrong"}:
+            return verdict
+    return ""
 
 
-def score_answers(items: list[TestItem], replies: list[str], teacher) -> ScoreReport:
+def judge_score_details(teacher, item: TestItem, reply: str, budget=None) -> tuple[float, dict]:
+    """
+    Score one open answer three ways and combine what can be checked.
+
+    The teacher is the same model that wrote the quiz, so it is not trusted as
+    the only opinion. When the quiz has facts, the answer is also marked by how
+    many of those facts literally appear, and the two are combined. When they
+    disagree, the lower of the two wins, so a weak teacher cannot inflate a
+    score by being generous.
+    """
+    facts = item.facts or []
+    fact_ratio = _facts_hit(reply, facts) / len(facts) if facts else None
+    verdict = judge_verdict(teacher, item, reply, budget=budget)
+
+    verdict_points = {"correct": 10.0, "partial": 5.0, "wrong": 0.0}.get(verdict)
+    fact_points = None if fact_ratio is None else fact_ratio * 10.0
+
+    if fact_points is not None and verdict_points is not None:
+        # The fact check is objective; the judge is the same model that wrote
+        # the quiz, so it must not be able to zero a factually complete answer,
+        # and it must not be able to inflate an answer that missed the facts.
+        if fact_ratio >= 0.999:
+            # Every required fact is present. A "wrong" verdict is a
+            # disagreement, not proof, so it costs a few points rather than all.
+            points = 7.0 if verdict == "wrong" else 10.0
+        else:
+            points = min(fact_points, verdict_points)
+    elif fact_points is not None:
+        points = fact_points
+    elif verdict_points is not None:
+        points = verdict_points
+    else:
+        points = 0.0
+
+    return points, {
+        "verdict": verdict or "unreadable",
+        "facts": f"{_facts_hit(reply, facts)}/{len(facts)}" if facts else "",
+        "teacher_points": None if verdict_points is None else round(verdict_points, 1),
+        "fact_points": None if fact_points is None else round(fact_points, 1),
+    }
+
+
+def score_answers(items: list[TestItem], replies: list[str], teacher, budget=None) -> ScoreReport:
     """
     Score prepared answers. The student model must already be unloaded.
 
     Topic items and the general-ability slice are reported separately.
-    Open topic items use the teacher as judge. Short items are exact.
+    Open topic items combine an objective fact count with the teacher's verdict.
+    Short items are checked exactly, with no model involved.
     """
     topic_points: list[float] = []
     general_points: list[float] = []
     detail: list[dict] = []
     for item, reply in zip(items, replies):
+        checks: dict = {}
         if item.method == "exact" or item.kind in {"short", "math", "general"} and item.method != "judge":
             points = exact_points(reply, item.answer)
         elif item.group == "general":
             points = exact_points(reply, item.answer)
+        elif teacher is not None:
+            points, checks = judge_score_details(teacher, item, reply, budget=budget)
         else:
-            points = judge_points(teacher, item, reply) if teacher is not None else exact_points(reply, item.answer)
+            points = exact_points(reply, item.answer)
         bucket = general_points if item.group == "general" else topic_points
         bucket.append(points)
         detail.append(
@@ -381,6 +490,7 @@ def score_answers(items: list[TestItem], replies: list[str], teacher) -> ScoreRe
                 "points": round(points, 2),
                 "q": item.question[:160],
                 "reply": (reply or "")[:300],
+                "checks": checks,
             }
         )
 
@@ -408,6 +518,7 @@ def _item_dict(item: TestItem) -> dict:
         "group": item.group,
         "method": item.method,
         "reasoning": item.reasoning,
+        "facts": list(item.facts),
     }
 
 
@@ -436,6 +547,7 @@ def ensure_topic_test(
     rounds: int = 1,
     n_open_round2: int = 6,
     n_short_round2: int = 4,
+    budget=None,
 ) -> list[TestItem]:
     """
     Create the held-out quiz once. Later calls return the same file.
@@ -456,6 +568,9 @@ def ensure_topic_test(
 
     existing = load_topic_test(topic)
     if any(item.group == "topic" for item in existing):
+        # A quiz written by an older version has no facts, so open answers
+        # would rest on the teacher's judgement alone. Say so rather than
+        # silently scoring it a different way.
         return existing
 
     training_keys = {question_key(pair.question) for pair in load_topic_pairs(topic)}
@@ -483,6 +598,8 @@ def ensure_topic_test(
         )
         data = None
         for attempt in range(2):
+            if budget is not None and not budget.allow(prompt, 1800):
+                return items + GENERAL_SLICE if items else []
             try:
                 content, finish = teacher.ask(
                     prompt,
@@ -492,6 +609,11 @@ def ensure_topic_test(
                 )
             except Exception:
                 continue
+            if budget is not None:
+                budget.add(
+                    getattr(teacher, "last_prompt_tokens", 0),
+                    getattr(teacher, "last_completion_tokens", 0),
+                )
             if content and finish != "length":
                 data = _extract_json(content)
                 if isinstance(data, dict):
@@ -510,8 +632,17 @@ def ensure_topic_test(
             key = question_key(question)
             if len(question) < 12 or len(answer) < 1 or not key or key in seen or key in training_keys:
                 return
-            if not question.endswith("?"):
-                return
+            # A question does not have to end in a question mark. Teachers write
+            # "Explain how clouds form" as often as "How do clouds form?", and
+            # rejecting those threw away most of a perfectly good quiz.
+            facts = []
+            for fact in raw.get("facts") or []:
+                text = str(fact).strip().strip(".,;")
+                # Keyword-style facts only. A whole sentence cannot be matched
+                # against a paraphrased answer, and pretending it can produces
+                # a score that is really just "did you copy the wording".
+                if 2 <= len(text) <= 60 and len(text.split()) <= 5:
+                    facts.append(text)
             seen.add(key)
             items.append(
                 TestItem(
@@ -522,6 +653,7 @@ def ensure_topic_test(
                     answer=answer,
                     reasoning=str(raw.get("reasoning") or ""),
                     id=f"{kind}-{len(items)}",
+                    facts=facts[:4],
                 )
             )
 

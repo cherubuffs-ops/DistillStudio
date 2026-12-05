@@ -146,6 +146,11 @@ label.check input { width: auto; margin: 0; accent-color: var(--accent); }
 
 details summary { cursor: pointer; color: var(--muted); margin-top: 10px; font-size: 14px; }
 details[open] summary { margin-bottom: 6px; }
+details.help { background: var(--bg-soft); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin-bottom: 6px; }
+details.help[open] { padding-bottom: 4px; }
+details.help ol { margin: 10px 0 6px 18px; padding: 0; }
+details.help li { margin: 6px 0; color: var(--muted); line-height: 1.5; }
+details.help b { color: var(--ink); }
 .small li { margin: 6px 0; }
 
 .meter { height: 10px; background: var(--card); border-radius: 999px; overflow: hidden; margin: 20px 0; }
@@ -223,9 +228,36 @@ details[open] summary { margin-bottom: 6px; }
 .history-row .num strong { display: block; font-size: 18px; }
 .history-row .num span { color: var(--muted); font-size: 12px; }
 
+/* Video memory panel: student, teacher, and everything else, side by side. */
+.vram-card { margin: 26px 0; }
+.vram-head { display: flex; align-items: baseline; justify-content: space-between; }
+.vram-head h2 { margin: 0; }
+.vram-bar {
+  display: flex; height: 14px; width: 100%;
+  background: var(--bg-soft); border-radius: 999px; overflow: hidden;
+  border: 1px solid var(--line); margin: 14px 0 12px;
+}
+.vram-bar .seg { display: block; height: 100%; transition: width 0.4s ease; }
+.vram-bar .seg.student { background: var(--accent); }
+.vram-bar .seg.teacher { background: #c084fc; }
+.vram-bar .seg.other { background: #64748b; }
+.vram-legend {
+  list-style: none; padding: 0; margin: 0;
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px 18px;
+  font-size: 14px; color: var(--muted);
+}
+.vram-legend li { display: flex; align-items: center; gap: 8px; }
+.vram-legend b { color: var(--ink); margin-left: auto; font-variant-numeric: tabular-nums; }
+.vram-legend .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.vram-legend .dot.student { background: var(--accent); }
+.vram-legend .dot.teacher { background: #c084fc; }
+.vram-legend .dot.other { background: #64748b; }
+.vram-legend .dot.free { background: transparent; border: 1px solid var(--line); }
+
 dialog {
   background: var(--card); color: var(--ink);
   border: 1px solid var(--line); border-radius: var(--radius);
   padding: 24px; width: min(480px, 92vw);
 }
 dialog::backdrop { background: rgba(4, 7, 10, 0.7); }
+.rule { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }

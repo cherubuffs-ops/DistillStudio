@@ -142,6 +142,48 @@ def main() -> int:
     check("equal is discarded", distill.should_keep(60.0, 60.0) is False)
     check("first run cannot be kept by default", distill.should_keep(0.0, 0.0) is False)
 
+    print("\n=== Judge cannot be fooled by itself ===")
+    judge_item = evaluate.TestItem(
+        kind="open",
+        question="What drives evaporation?",
+        answer="Solar energy heats liquid water.",
+        id="judge-1",
+        facts=["evaporation", "solar energy"],
+    )
+
+    class VerdictJudge:
+        last_prompt_tokens = 8
+        last_completion_tokens = 4
+
+        def __init__(self, verdict):
+            self.verdict = verdict
+
+        def ask(self, prompt, max_tokens=120, temperature=0, system=None):
+            return '{"verdict": "%s", "reason": "x"}' % self.verdict, "stop"
+
+    right = "Evaporation is driven by solar energy heating the water."
+    wrong = "Evaporation happens because the moon pulls it."
+    generous = VerdictJudge("correct")
+    grumpy = VerdictJudge("wrong")
+    check(
+        "generous judge cannot pass a wrong answer",
+        evaluate.judge_score_details(generous, judge_item, wrong)[0] <= 5.0,
+    )
+    check(
+        "grumpy judge cannot zero a factually complete answer",
+        evaluate.judge_score_details(grumpy, judge_item, right)[0] >= 7.0,
+    )
+    check(
+        "right answer beats wrong answer under any judge",
+        evaluate.judge_score_details(generous, judge_item, right)[0]
+        > evaluate.judge_score_details(generous, judge_item, wrong)[0],
+    )
+    check("facts count on a real phrasing", evaluate._facts_hit(right, judge_item.facts) == 2)
+    check(
+        "a wrong number does not count",
+        evaluate._facts_hit("signed in 1945", ["1919"]) == 0,
+    )
+
     print()
     if failures:
         print(f"{failures} check(s) failed.")

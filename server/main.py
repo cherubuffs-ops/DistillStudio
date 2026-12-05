@@ -165,7 +165,10 @@ def models() -> dict:
 
 @app.get("/api/gpu")
 def gpu() -> dict:
+    from easydistill.gpu import vram_split
+
     sample = GPU.sample()
+    split = vram_split()
     return {
         "name": sample.name,
         "load": round(sample.util_pct, 0),
@@ -173,7 +176,41 @@ def gpu() -> dict:
         "vram_total": round(sample.vram_total_gb, 2),
         "temp": round(sample.temp_c, 0),
         "power": round(sample.power_w, 0),
+        "split": split.as_dict(),
     }
+
+
+def friendly_teacher_error(exc: Exception, url: str) -> str:
+    """
+    Turn a raw client error into something a non-coder can act on.
+
+    The default OpenAI client text is things like "Connection error." with no
+    hint about what to do, which is the first wall a new user hits.
+    """
+    text = str(exc).strip().rstrip(".")
+    lowered = text.lower()
+    local = "127.0.0.1" in url or "localhost" in url
+    if "connection" in lowered or "refused" in lowered or "timed out" in lowered:
+        if local:
+            return (
+                "Nothing answered at that address. If you are using LM Studio, open it, "
+                "load a model, and turn on the local server (Developer tab, port 1234). "
+                "If you are using Ollama, run 'ollama serve'."
+            )
+        return (
+            "Could not reach that teacher address. Check the URL and your internet "
+            f"connection. Details: {text}"
+        )
+    if "401" in text or "invalid api key" in lowered or "unauthorized" in lowered:
+        return "The teacher rejected the API key. Paste a valid key in Settings."
+    if "404" in text or "not found" in lowered:
+        return (
+            "That address answered but does not know the model name. Type the model name "
+            "exactly as the teacher lists it, or leave the box blank to use whatever is loaded."
+        )
+    if "429" in text or "rate limit" in lowered:
+        return "The teacher is rate limiting or out of credit. Try again later or top up the account."
+    return f"The teacher call failed: {text}"
 
 
 @app.post("/api/teacher/test")
@@ -181,7 +218,7 @@ def test_teacher(body: RunRequest) -> dict:
     from easydistill.data_gen import Teacher
 
     try:
-        teacher = Teacher(body.teacher_url, body.teacher_model, body.api_key)
+        teacher = Teacher(body.teacher_url, body.teacher_model, body.api_key, timeout=20.0)
         note = ""
         if not body.teacher_model:
             found = teacher.list_models()
@@ -189,11 +226,11 @@ def test_teacher(body: RunRequest) -> dict:
                 return {
                     "ok": False,
                     "message": (
-                        "The teacher answered but listed no models. In LM Studio, load a "
-                        "model and start the local server, then try again."
+                        "The teacher answered but has no models loaded. In LM Studio, load a "
+                        "model first, then try again."
                     ),
                 }
-            teacher = Teacher(body.teacher_url, found[0], body.api_key)
+            teacher = Teacher(body.teacher_url, found[0], body.api_key, timeout=20.0)
             note = f" Using {found[0]}."
         content, finish = teacher.ask("Reply with the single word: ready", max_tokens=20, temperature=0)
         config.save_settings(
@@ -203,19 +240,22 @@ def test_teacher(body: RunRequest) -> dict:
                 "coach_api_key": body.api_key,
             }
         )
+        if not content:
+            return {
+                "ok": False,
+                "model": teacher.model,
+                "message": (
+                    f"{teacher.model} is loaded but returned an empty reply. If it is a "
+                    "reasoning model it may be spending its budget on hidden thinking."
+                ),
+            }
         return {
             "ok": True,
             "model": teacher.model,
             "message": f"Connected to {teacher.model}. It said: {content[:40]} ({finish}).{note}",
         }
     except Exception as exc:  # noqa: BLE001
-        return {
-            "ok": False,
-            "message": (
-                f"Could not reach the teacher: {str(exc)[:200]}. "
-                "For LM Studio, start the local server on port 1234 and load a model."
-            ),
-        }
+        return {"ok": False, "message": friendly_teacher_error(exc, body.teacher_url)}
 
 
 @app.post("/api/runs")
@@ -394,6 +434,8 @@ def run_detail(run_id: str) -> dict:
 
 @app.get("/api/events")
 def events() -> StreamingResponse:
+    from easydistill.gpu import vram_split
+
     def stream():
         import time
 
@@ -409,6 +451,7 @@ def events() -> StreamingResponse:
             }
             current = current_run()
             payload["run"] = current.get("run")
+            payload["split"] = vram_split().as_dict()
             yield f"data: {json.dumps(payload)}\n\n"
             time.sleep(1)
 
@@ -431,6 +474,92 @@ def adapters() -> dict:
             }
         )
     return {"adapters": items}
+
+
+@app.get("/api/disk")
+def disk_usage() -> dict:
+    """
+    Where the space went, and what is safe to remove.
+
+    Every export keeps a full merged copy of the base model next to the GGUF.
+    That is the single biggest user of disk, and it is not needed once the GGUF
+    exists. This reports it separately so the screen can offer to clean it.
+    """
+    import shutil
+
+    from easydistill.config import DATA_DIR
+
+    def size_gb(path) -> float:
+        if not path.exists():
+            return 0.0
+        total = 0
+        for item in path.rglob("*"):
+            if item.is_file():
+                try:
+                    total += item.stat().st_size
+                except OSError:
+                    pass
+        return round(total / (1024**3), 2)
+
+    exports = DATA_DIR / "exports"
+    merged = exports  # count merged folders specifically below
+    merged_gb = 0.0
+    if exports.exists():
+        for folder in exports.rglob("merged"):
+            if folder.is_dir():
+                merged_gb += size_gb(folder)
+
+    free, total = 0.0, 0.0
+    try:
+        usage = shutil.disk_usage(str(DATA_DIR))
+        free = round(usage.free / (1024**3), 1)
+        total = round(usage.total / (1024**3), 1)
+    except Exception:
+        pass
+
+    return {
+        "data_gb": size_gb(DATA_DIR),
+        "adapters_gb": size_gb(DATA_DIR / "adapters"),
+        "exports_gb": size_gb(exports),
+        "library_gb": size_gb(DATA_DIR / "library"),
+        "merged_gb": round(merged_gb, 2),
+        "free_gb": free,
+        "disk_gb": total,
+    }
+
+
+@app.post("/api/disk/cleanup")
+def disk_cleanup() -> dict:
+    """
+    Delete only the merged working copies inside data/exports.
+
+    A merged copy is an intermediate file: the GGUF next to it already holds
+    the model. Adapters, questions, books, and exported GGUFs are never touched.
+    """
+    import shutil
+
+    from easydistill.config import DATA_DIR
+
+    exports = DATA_DIR / "exports"
+    removed = 0
+    freed = 0.0
+    if exports.exists():
+        for folder in list(exports.rglob("merged")):
+            if not folder.is_dir():
+                continue
+            try:
+                freed += sum(f.stat().st_size for f in folder.rglob("*") if f.is_file())
+            except OSError:
+                pass
+            shutil.rmtree(folder, ignore_errors=True)
+            removed += 1
+    return {
+        "ok": True,
+        "removed": removed,
+        "freed_gb": round(freed / (1024**3), 2),
+        "message": f"Removed {removed} merged working copies, freeing {round(freed / (1024**3), 2)} GB. "
+        "Your exported models and saved adapters were left alone.",
+    }
 
 
 class ExportRequest(BaseModel):

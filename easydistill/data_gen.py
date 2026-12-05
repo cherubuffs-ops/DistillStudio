@@ -154,16 +154,19 @@ class TeacherReply:
 class Teacher:
     """OpenAI-compatible client with the quirks of reasoning models handled."""
 
-    def __init__(self, base_url: str, model: str, api_key: str = "") -> None:
+    def __init__(self, base_url: str, model: str, api_key: str = "", timeout: float = 180.0) -> None:
         from openai import OpenAI
 
         self.base_url = base_url.rstrip("/")
         self.model = model
+        # Filled in by ask_full so callers using ask() can still bill the call.
+        self.last_prompt_tokens = 0
+        self.last_completion_tokens = 0
         self._client = OpenAI(
             base_url=self.base_url,
             api_key=api_key or "not-needed",
-            timeout=180.0,
-            max_retries=2,
+            timeout=timeout,
+            max_retries=1,
         )
 
     def list_models(self) -> list[str]:
@@ -208,11 +211,17 @@ class Teacher:
         )
         choice = resp.choices[0]
         usage = getattr(resp, "usage", None)
+        prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+        completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+        # Remembered so callers that use ask() can still bill the call without
+        # changing the two-value return they already rely on.
+        self.last_prompt_tokens = prompt_tokens
+        self.last_completion_tokens = completion_tokens
         return TeacherReply(
             content=(choice.message.content or "").strip(),
             finish_reason=(choice.finish_reason or ""),
-            prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
-            completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
         )
 
 

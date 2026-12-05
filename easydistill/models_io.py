@@ -221,6 +221,47 @@ def free_teacher_gpu(base_url: str) -> tuple[bool, str]:
     return code == 0, output[-300:]
 
 
+def teacher_resident_gb(model_name: str = "") -> float:
+    """
+    Size of the loaded LM Studio model, in GB, from its own listing.
+
+    Used by the run screen to show the teacher's share of the card separately
+    from the student's. Returns 0 when nothing is loaded or it cannot be read.
+    """
+    lms = shutil.which("lms") or find_tool("lms.exe")
+    if not lms:
+        return 0.0
+    try:
+        code, output = _run([lms, "ps", "--json"], timeout=120)
+    except Exception:
+        return 0.0
+    if code != 0:
+        return 0.0
+    try:
+        rows = json.loads(output)
+    except json.JSONDecodeError:
+        return 0.0
+    if isinstance(rows, dict):
+        rows = rows.get("models") or rows.get("data") or []
+    if not isinstance(rows, list):
+        return 0.0
+    short = (model_name or "").split(":")[0].lower()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ident = str(row.get("modelKey") or row.get("identifier") or row.get("path") or "")
+        if short and short not in ident.lower():
+            continue
+        size = row.get("sizeBytes") or row.get("size") or 0
+        try:
+            gb = float(size) / (1024**3)
+        except (TypeError, ValueError):
+            continue
+        if gb > 0:
+            return round(gb, 2)
+    return 0.0
+
+
 def loaded_local_models() -> list[str]:
     """Names LM Studio currently has resident. Empty list means nothing is loaded."""
     lms = shutil.which("lms") or find_tool("lms.exe")

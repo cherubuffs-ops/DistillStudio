@@ -22,6 +22,14 @@ from pathlib import Path
 
 from . import data_gen, evaluate, model, runs
 from .config import DATA_DIR
+from .gpu import (
+    clear_student_vram,
+    clear_teacher_vram,
+    current_process_gb,
+    record_student_vram,
+    record_teacher_vram,
+    vram_split,
+)
 
 DISTILL_DIR = DATA_DIR / "distill"
 DISTILL_DIR.mkdir(parents=True, exist_ok=True)
@@ -121,6 +129,31 @@ def plan_run(saved: dict | None, topic: str, resume: bool) -> dict:
     }
 
 
+def _teacher_usage_gb(teacher) -> float:
+    """
+    How much the local teacher is holding, from LM Studio itself.
+
+    LM Studio reports the size of the loaded model; the whole card figure minus
+    this app's own share is the honest upper bound, so take the smaller.
+    """
+    try:
+        from . import models_io
+
+        loaded = models_io.teacher_resident_gb(getattr(teacher, "model", ""))
+        if loaded > 0:
+            return loaded
+    except Exception:
+        pass
+    used, _total = 0.0, 0.0
+    try:
+        from .gpu import _device_used_gb
+
+        used, _total = _device_used_gb()
+    except Exception:
+        return 0.0
+    return max(0.0, used - current_process_gb())
+
+
 def student_spec(cfg: "RoundConfig") -> model.ModelSpec:
     """One place that decides which student to train, honours base_repo."""
     if (cfg.base_repo or "").strip():
@@ -145,6 +178,8 @@ class DistillJob:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._consecutive = 0
+        self._ledger = None
+        self._record: dict = {}
 
     @property
     def running(self) -> bool:
@@ -185,6 +220,8 @@ class DistillJob:
             "complete": self.state.complete,
             "history": self.state.history,
             "stages": self.state.stages,
+            # Live GPU split, so the screen never has to guess.
+            "vram": vram_split().as_dict(),
             "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         PROGRESS_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -300,6 +337,17 @@ class DistillJob:
         st = self.state
         local_teacher = price_model == "local"
         try:
+            from .budget import SpendLedger
+
+            # The ledger must exist before the quiz is written, otherwise the
+            # quiz and every grading call would spend money outside the cap.
+            ledger = SpendLedger(
+                float(cfg.spend_cap_usd or 0),
+                (price_model or getattr(teacher, "model", "") or "local"),
+            )
+            ledger.spent = float(st.spent_usd)
+            self._ledger = ledger
+
             # The quiz is written by the teacher, so a local teacher must be
             # resident before anything asks it for questions. Without this the
             # very first call fails and a UI-started run dies immediately.
@@ -317,7 +365,11 @@ class DistillJob:
 
             if (cfg.topic or "").strip() and teacher is not None:
                 st.message = "Writing the held-out quiz..."
-                items = evaluate.ensure_topic_test(cfg.topic.strip(), teacher)
+                items = evaluate.ensure_topic_test(
+                    cfg.topic.strip(), teacher, rounds=int(cfg.rounds), budget=ledger
+                )
+                if local_teacher:
+                    record_teacher_vram(_teacher_usage_gb(teacher))
             else:
                 items = evaluate.load_test_set()
             if cfg.eval_items and len(items) > cfg.eval_items:
@@ -326,13 +378,7 @@ class DistillJob:
                 topic_items = [item for item in items if item.group != "general"]
                 items = topic_items[: max(0, cfg.eval_items - len(general))] + general
 
-            from .budget import SpendLedger
-
-            ledger = SpendLedger(
-                float(cfg.spend_cap_usd or 0),
-                (price_model or getattr(teacher, "model", "") or "local"),
-            )
-            ledger.spent = float(st.spent_usd)
+            st.spent_usd = ledger.spent
 
             for r in range(int(st.completed_rounds), int(cfg.rounds)):
                 if self._stop.is_set():
@@ -446,6 +492,7 @@ class DistillJob:
 
                     st.message = f"Round {st.round}: freeing GPU memory for training"
                     ok, _detail = models_io.free_teacher_gpu(getattr(teacher, "base_url", ""))
+                    clear_teacher_vram()
                     model._clear_vram()
                 st.phase = f"Round {st.round}: training"
                 st.message = st.phase
@@ -578,6 +625,9 @@ class DistillJob:
         spec = student_spec(cfg)
         use_qlora = spec.use_qlora or model.free_vram_gb() < 8.0
         model.CHAT.load(spec, adapter, qlora=use_qlora)
+        # Remember how much the student was holding, so the screen can show the
+        # student and teacher shares separately instead of one opaque total.
+        record_student_vram(current_process_gb())
         replies: list[str] = []
         try:
             for item in items:
@@ -587,8 +637,13 @@ class DistillJob:
         finally:
             model.CHAT.unload()
             model._clear_vram()
+            clear_student_vram()
         if teacher is not None and any(item.method == "judge" for item in items):
-            return evaluate.score_answers(items, replies, teacher)
+            ledger = getattr(self, "_ledger", None)
+            report = evaluate.score_answers(items, replies, teacher, budget=ledger)
+            if ledger is not None:
+                self.state.spent_usd = ledger.spent
+            return report
         # No teacher: exact checks only. Open items fall back to exact overlap.
         return evaluate.score_answers(items, replies, teacher=None)
 
@@ -613,8 +668,11 @@ class DistillJob:
         while job.running:
             if self._stop.is_set():
                 job.stop()
+            # Training is the student's turn on the card; measure it live.
+            record_student_vram(current_process_gb())
             self.state.message = f"{self.state.phase} · {job.state.message}"
             time.sleep(3)
+        clear_student_vram()
 
         return job.state.adapter_path or None
 

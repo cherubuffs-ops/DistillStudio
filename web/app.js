@@ -470,6 +470,27 @@ $("gear").onclick = async () => {
   $("set-price-out").value = row.completion;
   $("settings-msg").textContent = "";
   $("settings").showModal();
+  loadDisk();
+};
+
+async function loadDisk() {
+  const msg = $("disk-msg");
+  try {
+    const data = await fetch("/api/disk").then((r) => r.json());
+    msg.textContent =
+      `EasyDistill data uses ${data.data_gb} GB (exports ${data.exports_gb} GB, of which ` +
+      `${data.merged_gb} GB is throwaway merged copies; adapters ${data.adapters_gb} GB). ` +
+      `${data.free_gb} GB free on this drive.`;
+  } catch {
+    msg.textContent = "Could not read disk usage.";
+  }
+}
+
+$("cleanup").onclick = async () => {
+  const msg = $("disk-msg");
+  msg.textContent = "Removing merged working copies…";
+  const data = await fetch("/api/disk/cleanup", { method: "POST" }).then((r) => r.json());
+  msg.textContent = data.message;
 };
 
 $("save-settings").onclick = async () => {
@@ -507,6 +528,7 @@ events.onmessage = (event) => {
   const gpu = data.gpu || {};
   $("hud").innerHTML =
     `<span class="dot ${gpu.load > 40 ? "live" : ""}"></span> GPU ${gpu.load || 0}% · ${gpu.vram_used || 0}/${gpu.vram_total || 0} GB · ${gpu.temp || 0}°C`;
+  if (data.split) renderVram(data.split, gpu.vram_used, gpu.vram_total);
 
   const run = data.run;
   if (!run) return;
@@ -529,6 +551,39 @@ function escapeHtml(text) {
   const div = document.createElement("div");
   div.textContent = text == null ? "" : String(text);
   return div.innerHTML;
+}
+
+function renderVram(split, gpuUsed, gpuTotal) {
+  if (!split) return;
+  const total = Number(split.total_gb || gpuTotal || 0);
+  if (total <= 0) return;
+  const student = Number(split.student_gb || 0);
+  const teacher = Number(split.teacher_gb || 0);
+  const used = Number(split.device_used_gb || gpuUsed || 0);
+  const other = Math.max(0, Number(split.other_gb || used - student - teacher));
+  const free = Math.max(0, total - used);
+  const pct = (value) => `${Math.max(0, Math.min(100, (value / total) * 100)).toFixed(1)}%`;
+
+  $("vram-student").style.width = pct(student);
+  $("vram-teacher").style.width = pct(teacher);
+  $("vram-other").style.width = pct(other);
+  $("vram-student-gb").textContent = `${student.toFixed(2)} GB`;
+  $("vram-teacher-gb").textContent = `${teacher.toFixed(2)} GB`;
+  $("vram-other-gb").textContent = `${other.toFixed(2)} GB`;
+  $("vram-free-gb").textContent = `${free.toFixed(2)} GB`;
+  $("vram-total").textContent = `${used.toFixed(2)} of ${total.toFixed(2)} GB in use`;
+
+  const note = $("vram-note");
+  if (split.teacher_active && student > 0) {
+    note.textContent =
+      "Windows does not report per-program video memory, so these shares are measured while each one is loaded. They take turns rather than overlapping, which is why the total moves.";
+  } else if (split.teacher_active) {
+    note.textContent = "The teacher is on the card right now. It is unloaded before training so the student can have the room.";
+  } else if (student > 0) {
+    note.textContent = "The student is on the card right now. The teacher is unloaded while this happens.";
+  } else {
+    note.textContent = "Nothing from EasyDistill is on the card at this moment.";
+  }
 }
 
 // ---------------------------------------------------------------- score chart

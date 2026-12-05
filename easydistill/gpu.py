@@ -8,9 +8,10 @@ still shows something rather than dying.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -105,6 +106,122 @@ class GpuMonitor:
     @property
     def total_gb(self) -> float:
         return self._total_gb
+
+
+@dataclass
+class VramSplit:
+    """
+    Who is using the card right now.
+
+    Windows does not report per-process GPU memory to nvidia-smi (it returns
+    N/A), so this is measured by attribution instead: the student's share is
+    taken from PyTorch's own allocator while it is loaded, the teacher's share
+    from LM Studio's own report while it is loaded, and whatever remains is the
+    desktop. It is an honest estimate, not a measurement of every byte.
+    """
+
+    total_gb: float = 0.0
+    device_used_gb: float = 0.0
+    student_gb: float = 0.0
+    teacher_gb: float = 0.0
+    other_gb: float = 0.0
+    student_active: bool = False
+    teacher_active: bool = False
+    source: str = ""
+
+    def as_dict(self) -> dict:
+        return {
+            "total_gb": round(self.total_gb, 2),
+            "device_used_gb": round(self.device_used_gb, 2),
+            "student_gb": round(self.student_gb, 2),
+            "teacher_gb": round(self.teacher_gb, 2),
+            "other_gb": round(self.other_gb, 2),
+            "student_active": self.student_active,
+            "teacher_active": self.teacher_active,
+            "source": self.source,
+        }
+
+
+# What each side held the last time it was measured. Kept at module level so
+# the server can read it without touching the job object.
+LAST_STUDENT_GB = 0.0
+LAST_TEACHER_GB = 0.0
+
+
+def record_student_vram(gb: float) -> None:
+    global LAST_STUDENT_GB
+    LAST_STUDENT_GB = max(0.0, float(gb))
+
+
+def clear_student_vram() -> None:
+    global LAST_STUDENT_GB
+    LAST_STUDENT_GB = 0.0
+
+
+def record_teacher_vram(gb: float) -> None:
+    global LAST_TEACHER_GB
+    LAST_TEACHER_GB = max(0.0, float(gb))
+
+
+def clear_teacher_vram() -> None:
+    global LAST_TEACHER_GB
+    LAST_TEACHER_GB = 0.0
+
+
+def _device_used_gb() -> tuple[float, float]:
+    """(used, total) for the whole card, from NVML, or torch as a fallback."""
+    try:
+        import pynvml
+
+        pynvml.nvmlInit()
+        info = pynvml.nvmlDeviceGetMemoryInfo(pynvml.nvmlDeviceGetHandleByIndex(0))
+        return info.used / (1024**3), info.total / (1024**3)
+    except Exception:
+        try:
+            import torch
+
+            if not torch.cuda.is_available():
+                return 0.0, 0.0
+            free, total = torch.cuda.mem_get_info()
+            return (total - free) / (1024**3), total / (1024**3)
+        except Exception:
+            return 0.0, 0.0
+
+
+def vram_split(student_active: bool = False, teacher_active: bool = False) -> VramSplit:
+    """Build the current split from the last known per-side figures."""
+    used, total = _device_used_gb()
+    student = LAST_STUDENT_GB if student_active else 0.0
+    teacher = LAST_TEACHER_GB if teacher_active else 0.0
+    if student + teacher > used:
+        # Never report more than the card actually holds.
+        scale = used / (student + teacher) if (student + teacher) else 1.0
+        student *= scale
+        teacher *= scale
+    other = max(0.0, used - student - teacher)
+    source = "measured by this app" if (student or teacher) else "whole card only"
+    return VramSplit(
+        total_gb=total,
+        device_used_gb=used,
+        student_gb=student,
+        teacher_gb=teacher,
+        other_gb=other,
+        student_active=student_active,
+        teacher_active=teacher_active,
+        source=source,
+    )
+
+
+def current_process_gb() -> float:
+    """Memory this Python process has allocated on the GPU right now."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return 0.0
+        return torch.cuda.memory_reserved() / (1024**3)
+    except Exception:
+        return 0.0
 
 
 class RateMeter:

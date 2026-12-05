@@ -138,7 +138,10 @@ def accept_pair(raw: dict, seen: set[str]) -> dict | None:
         raw.get("reasoning") or raw.get("steps") or raw.get("explanation") or ""
     ).strip()
     if not question.endswith("?"):
-        return None
+        # Teachers write "Explain how X works" as often as "How does X work?".
+        # Both are useful training questions, so accept either.
+        if not re.match(r"^(explain|describe|compare|define|summari[sz]e|list|give|show|calculate|outline|state|identify)\b", question, re.I):
+            return None
     if len(question) < 12 or len(answer) < 2 or len(reasoning) < 40:
         return None
     key = question_key(question)

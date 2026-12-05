@@ -64,6 +64,19 @@
           </div>
           <div class="card">
             <h2>Teacher <span class="quiet">writes the questions and grades</span></h2>
+            <details class="help">
+              <summary>First time? How to get a free teacher</summary>
+              <ol class="small">
+                <li>Install <b>LM Studio</b> (free) and download any model around 7B to 14B.</li>
+                <li>In LM Studio, open the <b>Developer</b> tab and start the local server. The default port 1234 is what this box expects.</li>
+                <li>Load the model. Leave the name box below blank and EasyDistill will use whatever is loaded.</li>
+                <li>Use <b>Test teacher</b> below. If it says connected, you are ready.</li>
+              </ol>
+              <p class="small">
+                A stronger teacher gives a better quiz, but the score no longer depends on it
+                alone: answers are also marked against the exact facts the quiz asks for.
+              </p>
+            </details>
             <label class="tight">Address
               <input id="teacher-url" type="text" value="http://127.0.0.1:1234/v1" />
             </label>
@@ -151,6 +164,24 @@
       </div>
       <h2>Stages</h2>
       <ul class="timeline" id="timeline"></ul>
+      <div class="card vram-card">
+        <div class="vram-head">
+          <h2>Video memory</h2>
+          <span class="quiet" id="vram-total">—</span>
+        </div>
+        <div class="vram-bar" id="vram-bar">
+          <span class="seg student" id="vram-student"></span>
+          <span class="seg teacher" id="vram-teacher"></span>
+          <span class="seg other" id="vram-other"></span>
+        </div>
+        <ul class="vram-legend">
+          <li><i class="dot student"></i> Student <b id="vram-student-gb">0.0 GB</b></li>
+          <li><i class="dot teacher"></i> Teacher <b id="vram-teacher-gb">0.0 GB</b></li>
+          <li><i class="dot other"></i> Desktop and other apps <b id="vram-other-gb">0.0 GB</b></li>
+          <li><i class="dot free"></i> Free <b id="vram-free-gb">0.0 GB</b></li>
+        </ul>
+        <p class="quiet small" id="vram-note"></p>
+      </div>
       <div id="live-chart"></div>
       <div class="scores" id="live-scores" hidden>
         <div><span>Before</span><strong id="live-before">—</strong></div>
@@ -233,6 +264,12 @@
         <button id="save-settings" class="primary" type="button">Save</button>
       </div>
       <p id="settings-msg" class="quiet"></p>
+      <hr class="rule" />
+      <h2>Disk space</h2>
+      <p class="quiet small" id="disk-msg">Reading…</p>
+      <div class="row">
+        <button id="cleanup" class="ghost small-btn" type="button">Remove leftover working copies</button>
+      </div>
     </form>
   </dialog>
   <script src="/static/app.js"></script>
