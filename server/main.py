@@ -29,6 +29,17 @@ app = FastAPI(
     title="EasyDistill",
     telemetry={"tracing": False, "metrics": False, "logs": False},
 )
+
+
+@app.on_event("startup")
+def _reconcile_runs() -> None:
+    """A run marked running from a previous process can never finish."""
+    from easydistill import runs
+
+    try:
+        runs.reconcile()
+    except Exception:
+        pass
 GPU = GpuMonitor()
 _JOB = None
 
@@ -289,6 +300,9 @@ def current_run() -> dict:
     from easydistill import runs
 
     job = _JOB
+    # Prefer a job this process actually created. A record left as "running" by
+    # an earlier process is reconciled at startup, but never trust it over a
+    # live job here.
     if job is not None and (job.running or job.state.history or job.state.complete):
         state = job.state
         last = state.history[-1] if state.history else {}

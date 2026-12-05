@@ -94,6 +94,37 @@ def latest() -> dict | None:
     return load(rows[0]["id"])
 
 
+def reconcile() -> int:
+    """
+    Mark runs left as running by a previous process as stopped.
+
+    Called once at startup. Without this a crash leaves the screen showing a
+    run that will never move, and the Start button refuses to work because the
+    app believes something is still going.
+    """
+    fixed = 0
+    for row in _read_index():
+        if row.get("status") != "running":
+            continue
+        record = load(row["id"])
+        if not record:
+            row["status"] = "stopped"
+            fixed += 1
+            continue
+        record["status"] = "stopped"
+        record["message"] = "The app closed before this run finished. What it saved is kept."
+        record["error"] = "Interrupted: the app was closed or crashed during this run."
+        _update_index(record)
+        try:
+            (RUNS_DIR / record["id"] / "run.json").write_text(
+                json.dumps(record, indent=2), encoding="utf-8"
+            )
+        except Exception:
+            pass
+        fixed += 1
+    return fixed
+
+
 def delete(run_id: str) -> bool:
     """Remove a run from the index. The folder is left on disk on purpose."""
     rows = [r for r in _read_index() if r.get("id") != run_id]
