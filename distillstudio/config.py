@@ -36,11 +36,11 @@ EVAL_DIR = DATA_DIR / "eval"
 EVAL_DIR.mkdir(parents=True, exist_ok=True)
 
 # --- User-level folders (outside the project) ------------------------------
-# New installs use the DistillStudio folder. An existing DistillStudio folder is
-# still read, so nobody loses their saved settings on the rename.
+# New installs use the DistillStudio folder. The pre-rename EasyDistill folder
+# is still read, so nobody loses their saved settings.
 _APPDATA_ROOT = Path(os.environ.get("LOCALAPPDATA", Path.home()))
 LOCAL_APP_DIR = _APPDATA_ROOT / APP_NAME
-LEGACY_APP_DIR = _APPDATA_ROOT / "DistillStudio"
+LEGACY_APP_DIR = _APPDATA_ROOT / "EasyDistill"
 
 # Read the old file when the new one does not exist yet.
 SETTINGS_PATH = LOCAL_APP_DIR / "settings.json"
@@ -56,19 +56,21 @@ DEFAULT_SETTINGS: dict = {
     "coach_api_key": "",
     "last_model": "Qwen2.5-1.5B-Instruct",
     "hf_token": "",
-    # USD per 1 million tokens. Edit these in the settings file. Local models stay free.
-    "price_table": {
-        "gpt-4o-mini": {"prompt": 0.15, "completion": 0.60},
-        "gpt-4o": {"prompt": 2.50, "completion": 10.00},
-        "gpt-4.1-mini": {"prompt": 0.40, "completion": 1.60},
-        "claude-3-5-haiku": {"prompt": 0.80, "completion": 4.00},
-        "local": {"prompt": 0.0, "completion": 0.0},
-    },
+    # USD per 1 million tokens, built from the one official table in pricing.py
+    # so this default and the code default cannot drift apart.
+    "price_table": {},
+}
+
+from .pricing import DEFAULT_PRICE_TABLE as _BUILT_IN_PRICES  # noqa: E402
+
+DEFAULT_SETTINGS["price_table"] = {
+    name: {"prompt": float(rates[0]), "completion": float(rates[1])}
+    for name, rates in _BUILT_IN_PRICES.items()
 }
 
 
 def _read_settings_file() -> Path | None:
-    """The settings file to read: the new one, else an old DistillStudio one."""
+    """The settings file to read: the new one, else the pre-rename EasyDistill one."""
     for path in (SETTINGS_PATH, LEGACY_SETTINGS_PATH):
         if path.exists():
             return path

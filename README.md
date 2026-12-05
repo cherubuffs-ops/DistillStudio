@@ -80,6 +80,29 @@ A cloud teacher is usually stronger, and it costs real money. Two things to know
 Every teacher call counts against the cap, including writing the quiz, checking the
 answer keys, and grading — not just writing training questions.
 
+### About the built-in prices
+
+The default prices are **reference values from about early December 2026**, checked on
+December 5, 2026 from each provider's official pricing page:
+
+[OpenAI](https://developers.openai.com/api/docs/pricing) ·
+[Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) ·
+[Google Gemini](https://ai.google.dev/gemini-api/docs/pricing) ·
+[DeepSeek](https://api-docs.deepseek.com/quick_start/pricing/) ·
+[xAI Grok](https://docs.x.ai/developers/pricing) ·
+[Mistral](https://docs.mistral.ai/inference/pricing) ·
+[Alibaba Model Studio](https://www.alibabacloud.com/help/en/model-studio/model-pricing) ·
+[Moonshot Kimi](https://platform.kimi.ai/)
+
+Providers change prices, so **you are responsible for checking your provider's
+pricing page and entering the correct prices**. The spend cap is only as accurate as
+those numbers.
+
+The table holds standard or base-tier rates for short-context requests, at peak
+pricing where a provider has peak and off-peak rates, so the cap cannot under-estimate.
+Prices you edit yourself are never overwritten by an update. If you mostly run
+off-peak (DeepSeek, for example), you can lower that row yourself.
+
 ## How the before/after score works
 
 This is the part that makes the app worth using:

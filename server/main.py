@@ -252,6 +252,30 @@ def remove_price(body: dict) -> dict:
     return {"ok": True, "settings": _public_settings()}
 
 
+@app.get("/api/prices")
+def prices() -> dict:
+    """
+    The price table plus where the numbers came from.
+
+    The table is the merged view: official defaults with any price the user has
+    edited on top.
+    """
+    from distillstudio import budget, pricing
+
+    table = budget.load_price_table()
+    return {
+        "checked_on": pricing.PRICES_CHECKED_ON,
+        "sources": [{"name": name, "url": url} for name, url in pricing.PRICE_SOURCES],
+        "disclaimer": pricing.DISCLAIMER,
+        "price_table": {
+            name: {"prompt": rates[0], "completion": rates[1]}
+            for name, rates in sorted(table.items())
+            if name != "local"
+        },
+        "local_free": True,
+    }
+
+
 @app.get("/api/models")
 def models() -> dict:
     """What this PC already has, and whether each one can be trained here."""

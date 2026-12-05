@@ -750,6 +750,17 @@ $("export").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- settings dialog
+async function loadPrices() {
+  const data = await fetch("/api/prices").then((r) => r.json());
+  $("prices-checked").textContent = `Prices checked on ${data.checked_on}.`;
+  const links = (data.sources || [])
+    .map((s) => `<a href="${escapeHtml(s.url)}" target="_blank" rel="noopener">${escapeHtml(s.name)}</a>`)
+    .join(" · ");
+  $("price-sources").innerHTML = links ? `Official pages: ${links}` : "";
+  $("price-disclaimer").textContent = data.disclaimer || "";
+  renderPriceList(data.price_table || {});
+}
+
 $("gear").onclick = async () => {
   const data = await fetch("/api/settings").then((r) => r.json());
   $("set-url").value = data.teacher_url;
@@ -775,6 +786,8 @@ $("gear").onclick = async () => {
   $("grader-box").hidden = (grader.mode || "same") !== "separate";
   $("settings-msg").textContent = "";
   $("settings").showModal();
+  loadPrices();
+  loadDisk();
   loadDisk();
 };
 

@@ -93,6 +93,63 @@ def main() -> int:
         SpendLedger(1.0, "grok-4", table=table).unpriced is True,
     )
 
+    print("\n=== A short model ID never steals a longer one ===")
+    from distillstudio import budget as _budget
+
+    builtin = _budget.DEFAULT_PRICE_TABLE
+    check(
+        "gpt-4o keeps its own price",
+        _budget.rates_for("gpt-4o", builtin) == (2.50, 10.00),
+        str(_budget.rates_for("gpt-4o", builtin)),
+    )
+    check(
+        "gpt-4o-mini is not billed at gpt-4o's price",
+        _budget.rates_for("gpt-4o-mini", builtin) == (0.15, 0.60),
+        str(_budget.rates_for("gpt-4o-mini", builtin)),
+    )
+    check(
+        "kimi-k3.1-pro is not billed at kimi-k3's price",
+        _budget.rates_for("kimi-k3.1-pro", builtin) == (2.00, 10.00),
+        str(_budget.rates_for("kimi-k3.1-pro", builtin)),
+    )
+    check(
+        "a provider prefix still matches the model",
+        _budget.rates_for("openai/gpt-4o-mini", builtin) == (0.15, 0.60),
+        str(_budget.rates_for("openai/gpt-4o-mini", builtin)),
+    )
+    check(
+        "the retired deepseek-chat is not priced",
+        _budget.rates_for("deepseek-chat", builtin) is None,
+        str(_budget.rates_for("deepseek-chat", builtin)),
+    )
+    check(
+        "the current deepseek-flash is priced",
+        _budget.rates_for("deepseek-flash", builtin) == (0.30, 1.20),
+        str(_budget.rates_for("deepseek-flash", builtin)),
+    )
+
+    print("\n=== An old untouched default updates; an edited row is kept ===")
+    old_defaults = {
+        "gpt-4o-mini": {"prompt": 0.15, "completion": 0.60},
+        "gpt-4o": {"prompt": 2.50, "completion": 10.00},
+        "claude-3-5-haiku": {"prompt": 0.80, "completion": 4.00},
+    }
+    merged = _budget.merge_price_table(old_defaults)
+    check("new models appear", "gpt-6.2-sol" in merged)
+    check(
+        "a removed model left at its old default is dropped",
+        "claude-3-5-haiku" not in merged,
+        "claude-3-5-haiku" in merged and "present" or "absent",
+    )
+    edited = dict(old_defaults)
+    edited["gpt-4o"] = {"prompt": 1.11, "completion": 2.22}
+    kept = _budget.merge_price_table(edited)
+    check(
+        "a user-edited price survives the update",
+        kept["gpt-4o"] == (1.11, 2.22),
+        str(kept["gpt-4o"]),
+    )
+
     print()
     if failures:
         print(f"{failures} check(s) failed.")
