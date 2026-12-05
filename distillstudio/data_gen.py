@@ -184,6 +184,8 @@ class Teacher:
         self.last_prompt_tokens = 0
         self.last_completion_tokens = 0
         self.last_seconds = 0.0
+        # Set once a provider has rejected reasoning_effort="none".
+        self._no_reasoning_flag = False
         self._client = OpenAI(
             base_url=self.base_url,
             api_key=api_key or "not-needed",
@@ -234,7 +236,7 @@ class Teacher:
         return self._ask_plain(prompt, max_tokens, temperature, system, started)
 
     def _payload(self, prompt: str, max_tokens: int, temperature: float, system: str | None) -> dict:
-        return {
+        payload = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": system or SYSTEM_PROMPT},
@@ -243,8 +245,26 @@ class Teacher:
             "temperature": temperature,
             "top_p": 0.95,
             "max_tokens": max_tokens,
-            "extra_body": {"reasoning_effort": "none"},
         }
+        # reasoning_effort="none" stops a reasoning model burning its whole budget
+        # on hidden thinking (§8.7). Some providers reject the value outright
+        # (xAI answers "This model does not support reasoning_effort value none"),
+        # so it is only sent while this server has not objected.
+        if not self._no_reasoning_flag:
+            payload["extra_body"] = {"reasoning_effort": "none"}
+        return payload
+
+    def _is_reasoning_flag_error(self, exc: Exception) -> bool:
+        # The OpenAI client puts the server's explanation in .body, while str(exc)
+        # is only "Error code: 400", so both have to be checked.
+        parts = [str(exc)]
+        body = getattr(exc, "body", None)
+        if isinstance(body, dict):
+            parts.append(json.dumps(body))
+        elif body:
+            parts.append(str(body))
+        text = " ".join(parts).lower()
+        return "reasoning_effort" in text or "reasoning effort" in text
 
     def _finish(self, content: str, finish: str, prompt_tokens: int, completion_tokens: int, started: float) -> TeacherReply:
         self.last_prompt_tokens = prompt_tokens
@@ -263,10 +283,10 @@ class Teacher:
                 stream=True, stream_options={"include_usage": True},
                 **self._payload(prompt, max_tokens, temperature, system),
             )
-            parts: list[str] = []
             finish = ""
             prompt_tokens = 0
             completion_tokens = 0
+            parts: list[str] = []
             for chunk in stream:
                 usage = getattr(chunk, "usage", None)
                 if usage is not None:
@@ -282,13 +302,26 @@ class Teacher:
             if not parts and not finish:
                 return None
             return self._finish("".join(parts), finish, prompt_tokens, completion_tokens, started)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            # Remember a refused reasoning flag so the plain fallback below does
+            # not send it again, then let the caller retry without streaming.
+            if self._is_reasoning_flag_error(exc):
+                self._no_reasoning_flag = True
             return None
 
     def _ask_plain(self, prompt, max_tokens, temperature, system, started) -> TeacherReply:
-        resp = self._client.chat.completions.create(
-            **self._payload(prompt, max_tokens, temperature, system)
-        )
+        try:
+            resp = self._client.chat.completions.create(
+                **self._payload(prompt, max_tokens, temperature, system)
+            )
+        except Exception as exc:  # noqa: BLE001
+            if self._no_reasoning_flag or not self._is_reasoning_flag_error(exc):
+                raise
+            # The provider does not accept the flag. Remember that and retry once.
+            self._no_reasoning_flag = True
+            resp = self._client.chat.completions.create(
+                **self._payload(prompt, max_tokens, temperature, system)
+            )
         choice = resp.choices[0]
         usage = getattr(resp, "usage", None)
         return self._finish(
