@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -316,7 +317,16 @@ def load_local_teacher(model_name: str) -> tuple[bool, str]:
         timeout=600,
     )
     loaded = "loaded successfully" in output.lower()
-    return (code == 0 and loaded), output[-300:]
+    if not (code == 0 and loaded):
+        return False, output[-300:]
+    # Saying "loaded" is not the same as being ready to answer. Wait until the
+    # model actually appears in the running list, otherwise the very next
+    # request fails with "No models loaded".
+    for _ in range(30):
+        if any(model_name.split(":")[0] in name for name in loaded_local_models()):
+            return True, output[-300:]
+        time.sleep(1)
+    return False, "The teacher reported loaded but never became ready."
 
 
 def import_to_lmstudio(gguf_path: Path, repo: str = "") -> tuple[bool, str]:
