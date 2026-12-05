@@ -58,6 +58,8 @@ class RoundConfig:
     use_preferences: bool = False
     # When False, the run pauses after the quiz is written so it can be reviewed.
     skip_review: bool = False
+    # A saved model to continue from ("My Models"), so earlier topics are kept.
+    parent_model: str = ""
     base_model: str = "Qwen2.5-3B-Instruct"
     # When set, trains this Hugging Face repo instead of a built-in picker choice.
     base_repo: str = ""
@@ -99,6 +101,8 @@ class DistillState:
     unverified_score: float = 0.0
     unverified_n: int = 0
     best_topic_score: float = 0.0
+    # The My Models entry this run produced or extended.
+    model_name: str = ""
     # True when the run has written the quiz and is waiting for a human to look.
     awaiting_review: bool = False
     history: list[dict] = field(default_factory=list)
@@ -195,6 +199,7 @@ class DistillJob:
         self._consecutive = 0
         self._ledger = None
         self._record: dict = {}
+        self._start_adapter = ""
 
     @property
     def running(self) -> bool:
@@ -327,7 +332,24 @@ class DistillJob:
             kept_rounds=planned["kept_rounds"],
             message="Continuing the unfinished run..." if planned["resumed"] else "Preparing...",
         )
+        if not self.state.best_adapter and getattr(self, "_start_adapter", ""):
+            # Begin from the saved model's adapter, so the earlier topics stay
+            # learned and this run builds on them rather than starting over.
+            self.state.best_adapter = self._start_adapter
         self._stop.clear()
+        # Starting from a saved model: its adapter is the starting point, and
+        # some of its older questions are mixed into training so it does not
+        # forget them.
+        start_adapter = ""
+        if (cfg.parent_model or "").strip():
+            from . import my_models
+
+            parent_card = my_models.load(cfg.parent_model.strip())
+            if parent_card is not None and parent_card.adapter_path.exists():
+                start_adapter = str(parent_card.adapter_path)
+        self._start_adapter = start_adapter
+        if start_adapter:
+            self.state.best_adapter = start_adapter
         self._record = {
             "id": runs.new_id(),
             "topic": topic,
@@ -677,6 +699,7 @@ class DistillJob:
                     st.message = (
                         f"Round {st.round} kept: {primary_before:.1f} -> {primary_after:.1f}"
                     )
+                    self._save_model_card(cfg, adapter, before, after, after_report)
                 elif not general_ok:
                     st.message = (
                         f"Round {st.round} discarded: the topic score rose to {after:.1f}, "
@@ -787,6 +810,76 @@ class DistillJob:
             return report
         # No teacher: exact checks only. Open items fall back to exact overlap.
         return evaluate.score_answers(items, replies, teacher=None)
+
+    def _save_model_card(self, cfg, adapter: str, before, after, report) -> None:
+        """
+        Save a kept model with its card, and make sure older topics survived.
+
+        When the run continued from an earlier model, that model's older topics
+        are scored again. If one fell by more than a few points, the new topic is
+        not saved, so a model cannot quietly forget what it already knew.
+        """
+        from . import my_models
+
+        topic = (cfg.topic or "").strip()
+        if not topic:
+            return
+        spec = student_spec(cfg)
+        try:
+            if cfg.parent_model:
+                parent = my_models.load(cfg.parent_model)
+                if parent is None:
+                    return
+                older = my_models.replay_topics(parent, topic)
+                scores: dict[str, float] = {}
+                for older_topic in older[:3]:
+                    older_items = evaluate.load_topic_test(older_topic)
+                    topic_items = [i for i in older_items if i.group == "topic" and i.usable]
+                    if not topic_items:
+                        continue
+                    old_report = self._score(cfg, items=topic_items, teacher=None, adapter=adapter)
+                    scores[older_topic] = old_report.topic_score
+                problems = my_models.regression_against(parent, scores)
+                if problems:
+                    self.state.message = (
+                        f"Kept for {topic}, but not saved to My Models: "
+                        + "; ".join(problems)
+                        + "."
+                    )
+                    return
+                child = my_models.clone_for_topic(parent, topic)
+                child.adapter_path.mkdir(parents=True, exist_ok=True)
+                from pathlib import Path
+                import shutil
+
+                shutil.copytree(Path(adapter), child.adapter_path, dirs_exist_ok=True)
+                my_models.add_topic(
+                    child,
+                    topic,
+                    before.topic_score,
+                    after,
+                    report.general_score,
+                    self.state.run_id,
+                    getattr(self, "_record", {}).get("teacher", ""),
+                )
+                self.state.model_name = child.name
+                return
+            card = my_models.save_from_run(
+                adapter,
+                spec.repo,
+                spec.label,
+                topic,
+                before.topic_score,
+                after,
+                report.general_score,
+                self.state.run_id,
+                teacher=getattr(self, "_record", {}).get("teacher", ""),
+            )
+            if card is not None:
+                self.state.model_name = card.name
+        except Exception:
+            # Saving to My Models must never break the run itself.
+            pass
 
     def _train(self, cfg: RoundConfig, chunks: list[dict], resume_adapter: str = "") -> str | None:
         spec = student_spec(cfg)

@@ -51,6 +51,7 @@ async function loadSettings() {
   $("teacher-url").value = data.teacher_url;
   $("teacher-model").value = data.teacher_model;
   await loadInstalledModels();
+  await loadMyModels();
 }
 
 function selectedStudent() {
@@ -63,8 +64,36 @@ function selectedStudent() {
 
 function studentForRun() {
   const typed = $("student-repo").value.trim();
-  if (typed) return { label: typed.split("/").pop(), repo: typed, params: null };
+  if (typed) return { label: typed.split("/").pop(), repo: typed, params: null, parent: "" };
   return selectedStudent();
+}
+
+async function loadMyModels() {
+  const student = $("student");
+  let data;
+  try {
+    data = await fetch("/api/my-models").then((r) => r.json());
+  } catch {
+    return;
+  }
+  const models = data.models || [];
+  if (!models.length) return;
+  const group = document.createElement("optgroup");
+  group.label = "My Models (already trained here)";
+  for (const card of models) {
+    const option = document.createElement("option");
+    option.value = JSON.stringify({
+      label: card.name,
+      repo: card.base_repo,
+      params: null,
+      parent: card.name,
+      adapter: card.adapter,
+    });
+    const learned = (card.topics || []).map((t) => `${t.topic} ${Number(t.after || 0).toFixed(0)}`).join(", ");
+    option.textContent = `${card.name} — ${learned}`;
+    group.appendChild(option);
+  }
+  student.appendChild(group);
 }
 
 async function loadInstalledModels() {
@@ -106,6 +135,11 @@ async function loadInstalledModels() {
 function updateStudentNote() {
   const chosen = selectedStudent();
   const note = $("student-note");
+  if (chosen.parent) {
+    note.textContent =
+      `${chosen.name || chosen.label} is one of your saved models. This run adds a topic to it and keeps the earlier ones.`;
+    return;
+  }
   if (chosen.repo) {
     note.textContent = `Trains ${chosen.repo} from Hugging Face. A GGUF cannot be trained directly, so the original weights are used.`;
     return;
@@ -124,6 +158,7 @@ function payload() {
     topic: $("topic").value.trim(),
     student: student.label,
     student_repo: student.repo || "",
+    parent_model: student.parent || "",
     teacher_url: $("teacher-url").value.trim(),
     teacher_model: $("teacher-model").value.trim(),
     api_key: $("api-key").value,
@@ -611,6 +646,7 @@ function answerCard(question, before, after, reference) {
 // ---------------------------------------------------------------- history
 async function loadHistory() {
   showScreen("history");
+  loadModelTree();
   const list = $("history-list");
   list.innerHTML = '<p class="quiet">Loading…</p>';
   let data;
@@ -641,6 +677,33 @@ async function loadHistory() {
       <div class="num"><strong>${before} → ${after}</strong><span>score</span></div>`;
     item.onclick = () => openRun(row.id);
     list.appendChild(item);
+  }
+}
+
+async function loadModelTree() {
+  const box = $("model-tree");
+  box.innerHTML = "";
+  let data;
+  try {
+    data = await fetch("/api/my-models").then((r) => r.json());
+  } catch {
+    box.innerHTML = '<p class="quiet">Could not read My Models.</p>';
+    return;
+  }
+  const rows = data.tree || [];
+  if (!rows.length) {
+    box.innerHTML =
+      '<p class="quiet">No saved models yet. A model appears here the first time a round is kept.</p>';
+    return;
+  }
+  for (const row of rows) {
+    const item = document.createElement("div");
+    item.className = "tree-row";
+    item.style.paddingLeft = `${row.depth * 22}px`;
+    item.innerHTML = `
+      <span class="tree-name">${row.depth ? "↳ " : ""}${escapeHtml(row.name)}</span>
+      <span class="quiet small">${escapeHtml((row.topics || []).join(" · "))}</span>`;
+    box.appendChild(item);
   }
 }
 

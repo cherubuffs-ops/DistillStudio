@@ -134,6 +134,7 @@ class RunRequest(BaseModel):
     lr: float = 2e-5
     use_reference: bool = False
     skip_review: bool = False
+    parent_model: str = ""
 
 
 def _public_settings() -> dict:
@@ -417,6 +418,7 @@ def start_run(body: RunRequest) -> dict:
             epochs=max(0.1, min(5.0, float(body.epochs))),
             learning_rate=float(body.lr),
             skip_review=bool(body.skip_review),
+            parent_model=(body.parent_model or "").strip(),
         )
         if cfg.base_repo:
             # Fail here, with a readable message, rather than deep in training.
@@ -458,6 +460,29 @@ def start_run(body: RunRequest) -> dict:
     if body.api_key:
         config.save_settings({"coach_api_key": body.api_key})
     return {"ok": True, "run": run}
+
+
+@app.get("/api/my-models")
+def my_models_list() -> dict:
+    """Saved models that can be picked as a student, plus their family tree."""
+    from easydistill import my_models
+
+    cards = my_models.list_models()
+    return {
+        "models": [
+            {
+                "name": c.name,
+                "base_repo": c.base_repo,
+                "parent": c.parent,
+                "version": c.version,
+                "created": c.created,
+                "topics": c.topics,
+                "adapter": str(c.adapter_path) if c.adapter_path.exists() else "",
+            }
+            for c in cards
+        ],
+        "tree": my_models.family_tree(),
+    }
 
 
 @app.get("/api/quiz/{topic}")
