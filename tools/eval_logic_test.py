@@ -30,8 +30,22 @@ def check(label: str, condition: bool, detail: str = "") -> None:
 
 
 class FixedJudge:
+    """Old-style 0-10 reply. Kept to prove an unreadable verdict is unscored, not zero."""
+
     def ask(self, prompt, max_tokens=200, temperature=0.0, system=None):
         return '{"correctness": 8, "reasoning": 6, "clarity": 8}', "stop"
+
+
+class VerdictJudge:
+    """Modern reply shape: a verdict only."""
+
+    def __init__(self, verdict: str = "correct") -> None:
+        self.verdict = verdict
+        self.last_prompt_tokens = 0
+        self.last_completion_tokens = 0
+
+    def ask(self, prompt, max_tokens=200, temperature=0.0, system=None):
+        return '{"verdict": "%s", "reason": "ok"}' % self.verdict, "stop"
 
 
 def main() -> int:
@@ -87,11 +101,21 @@ def main() -> int:
         ),
     ]
     replies = ["People left manors for towns because workers were scarce.", "It was 1066.", "45"]
-    first = evaluate.score_answers(items, replies, FixedJudge())
-    second = evaluate.score_answers(items, replies, FixedJudge())
+    first = evaluate.score_answers(items, replies, VerdictJudge())
+    second = evaluate.score_answers(items, replies, VerdictJudge())
     check("judge is stable", abs(first.topic_score - second.topic_score) <= 3, f"{first.topic_score} vs {second.topic_score}")
     check("general score is separate", first.general_score == 100.0, str(first.general_score))
     check("topic score ignores the arithmetic", first.topic_n == 2, str(first.topic_n))
+
+    print("\n=== An unreadable grade is unscored, never zero ===")
+    legacy = evaluate.score_answers(items, replies, FixedJudge())
+    check("old-format reply yields no topic score punishes", legacy.topic_n == 1, str(legacy.topic_n))
+    check("and it is reported as unscored", legacy.unscored == 1 or legacy.unscored >= 1, str(legacy.unscored))
+    check(
+        "an unscored item is not counted as a zero",
+        legacy.topic_score > 0,
+        str(legacy.topic_score),
+    )
 
     print("\n=== Held-out questions stay out of training ===")
     question = "Why did towns grow after the plague?"
@@ -151,7 +175,7 @@ def main() -> int:
         facts=["evaporation", "solar energy"],
     )
 
-    class VerdictJudge:
+    class LocalVerdictJudge:
         last_prompt_tokens = 8
         last_completion_tokens = 4
 
@@ -163,8 +187,8 @@ def main() -> int:
 
     right = "Evaporation is driven by solar energy heating the water."
     wrong = "Evaporation happens because the moon pulls it."
-    generous = VerdictJudge("correct")
-    grumpy = VerdictJudge("wrong")
+    generous = LocalVerdictJudge("correct")
+    grumpy = LocalVerdictJudge("wrong")
     check(
         "generous judge cannot pass a wrong answer",
         evaluate.judge_score_details(generous, judge_item, wrong)[0] <= 5.0,

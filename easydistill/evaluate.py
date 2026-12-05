@@ -77,6 +77,15 @@ class TestItem:
     # Short, objectively checkable facts a correct answer must contain. These
     # make open answers markable without trusting the judge alone.
     facts: list[str] = field(default_factory=list)
+    # Exactly one of: "source-backed", "computed", "unverified".
+    label: str = "unverified"
+    source_url: str = ""
+    source_title: str = ""
+    # The evidence text the key was written from, kept for the review screen.
+    snippet: str = ""
+    # False when Marcus removed it, or the answer-key check flagged it.
+    usable: bool = True
+    flag: str = ""
 
 
 @dataclass
@@ -250,7 +259,77 @@ GENERAL_SLICE: list[TestItem] = [
         answer="pineapple",
         id="general-word",
     ),
+    # A wider slice: four questions moved 25 points each, which is noise, not a
+    # measurement. These are all exact-checkable, so no model is involved.
+    TestItem(
+        kind="general",
+        group="general",
+        method="exact",
+        question="What is 7 * 6? Reply with just the number.",
+        answer="42",
+        id="general-mul2",
+    ),
+    TestItem(
+        kind="general",
+        group="general",
+        method="exact",
+        question="What is 144 / 12? Reply with just the number.",
+        answer="12",
+        id="general-div",
+    ),
+    TestItem(
+        kind="general",
+        group="general",
+        method="exact",
+        question="What is 9 + 15 + 6? Reply with just the number.",
+        answer="30",
+        id="general-add3",
+    ),
+    TestItem(
+        kind="general",
+        group="general",
+        method="exact",
+        question="What is 100 - 37? Reply with just the number.",
+        answer="63",
+        id="general-sub2",
+    ),
+    TestItem(
+        kind="general",
+        group="general",
+        method="exact",
+        question="Reply with exactly this one word and nothing else: walnut",
+        answer="walnut",
+        id="general-word2",
+    ),
+    TestItem(
+        kind="general",
+        group="general",
+        method="exact",
+        question="Reply with exactly this one word and nothing else: lantern",
+        answer="lantern",
+        id="general-word3",
+    ),
+    TestItem(
+        kind="general",
+        group="general",
+        method="exact",
+        question="Is 17 a prime number? Reply yes or no.",
+        answer="yes",
+        id="general-yesno",
+    ),
+    TestItem(
+        kind="general",
+        group="general",
+        method="exact",
+        question="Is 21 an even number? Reply yes or no.",
+        answer="no",
+        id="general-yesno2",
+    ),
 ]
+
+# A round is thrown away if general ability falls more than this. Small models
+# lose their manners first, and that is worth catching even when the topic wins.
+MAX_GENERAL_DROP = 15.0
 
 JUDGE_SYSTEM = "You check one answer against a reference. You reply with JSON only."
 
@@ -313,6 +392,9 @@ class ScoreReport:
     topic_n: int
     general_n: int
     detail: list[dict] = field(default_factory=list)
+    # Items the teacher could not grade and that had no facts to check against.
+    # They are left out of both averages and reported on the results screen.
+    unscored: int = 0
 
 
 def _clamp_score(value: object) -> float:
@@ -324,18 +406,30 @@ def _clamp_score(value: object) -> float:
 
 
 def exact_points(reply: str, expected: str) -> float:
-    """10 if the short answer is present, else 0."""
+    """
+    10 if the expected answer is present as a whole word, else 0.
+
+    Whole-word matching matters: the old substring test scored "no" as present
+    in "I do not know", and "12" inside "2012". Numbers and words are both
+    checked on word boundaries now.
+    """
     reply = (reply or "").strip()
     expected = (expected or "").strip()
     if not reply or not expected:
         return 0.0
-    if numeric_match(reply, expected) and _NUM.search(expected):
+    if _NUM.search(expected) and numeric_match(reply, expected):
         return 10.0
-    if expected.lower() in reply.lower():
-        return 10.0
-    folded = re.sub(r"[^a-z0-9]+", " ", reply.lower()).strip()
     want = re.sub(r"[^a-z0-9]+", " ", expected.lower()).strip()
-    return 10.0 if want and want in folded else 0.0
+    if not want:
+        return 0.0
+    folded = re.sub(r"[^a-z0-9]+", " ", reply.lower()).strip()
+    pattern = r"(?<![a-z0-9])" + re.escape(want) + r"(?![a-z0-9])"
+    return 10.0 if re.search(pattern, folded) else 0.0
+
+
+def exact_reason(reply: str, expected: str) -> str:
+    """Short human wording for the item list: found, or not found."""
+    return "found in the reply" if exact_points(reply, expected) == 10.0 else "not found in the reply"
 
 
 _FACT_STOP = {
@@ -417,15 +511,14 @@ def judge_verdict(teacher, item: TestItem, reply: str, budget=None) -> str:
     return ""
 
 
-def judge_score_details(teacher, item: TestItem, reply: str, budget=None) -> tuple[float, dict]:
+def judge_score_details(teacher, item: TestItem, reply: str, budget=None) -> tuple[float | None, dict]:
     """
-    Score one open answer three ways and combine what can be checked.
+    Score one open answer, combining what can be checked.
 
-    The teacher is the same model that wrote the quiz, so it is not trusted as
-    the only opinion. When the quiz has facts, the answer is also marked by how
-    many of those facts literally appear, and the two are combined. When they
-    disagree, the lower of the two wins, so a weak teacher cannot inflate a
-    score by being generous.
+    Returns None for points when nothing usable came back: no facts to check
+    against and no readable verdict. That item is "unscored" and must be left
+    out of the average. Counting an unreadable grade as zero would punish the
+    model for the teacher failing to answer.
     """
     facts = item.facts or []
     fact_ratio = _facts_hit(reply, facts) / len(facts) if facts else None
@@ -449,7 +542,7 @@ def judge_score_details(teacher, item: TestItem, reply: str, budget=None) -> tup
     elif verdict_points is not None:
         points = verdict_points
     else:
-        points = 0.0
+        points = None
 
     return points, {
         "verdict": verdict or "unreadable",
@@ -470,8 +563,10 @@ def score_answers(items: list[TestItem], replies: list[str], teacher, budget=Non
     topic_points: list[float] = []
     general_points: list[float] = []
     detail: list[dict] = []
+    unscored = 0
     for item, reply in zip(items, replies):
         checks: dict = {}
+        points: float | None
         if item.method == "exact" or item.kind in {"short", "math", "general"} and item.method != "judge":
             points = exact_points(reply, item.answer)
         elif item.group == "general":
@@ -480,16 +575,24 @@ def score_answers(items: list[TestItem], replies: list[str], teacher, budget=Non
             points, checks = judge_score_details(teacher, item, reply, budget=budget)
         else:
             points = exact_points(reply, item.answer)
-        bucket = general_points if item.group == "general" else topic_points
-        bucket.append(points)
+
+        if points is None:
+            # Nothing verifiable came back. Do not count it as a failure.
+            unscored += 1
+        else:
+            bucket = general_points if item.group == "general" else topic_points
+            bucket.append(points)
         detail.append(
             {
                 "id": item.id,
                 "group": item.group,
                 "kind": item.kind,
-                "points": round(points, 2),
-                "q": item.question[:160],
-                "reply": (reply or "")[:300],
+                "points": None if points is None else round(points, 2),
+                "unscored": points is None,
+                "q": item.question[:300],
+                "expected": item.answer[:300],
+                "facts": list(item.facts),
+                "reply": (reply or "")[:600],
                 "checks": checks,
             }
         )
@@ -505,6 +608,7 @@ def score_answers(items: list[TestItem], replies: list[str], teacher, budget=Non
         topic_n=len(topic_points),
         general_n=len(general_points),
         detail=detail,
+        unscored=unscored,
     )
 
 
@@ -519,6 +623,12 @@ def _item_dict(item: TestItem) -> dict:
         "method": item.method,
         "reasoning": item.reasoning,
         "facts": list(item.facts),
+        "label": item.label,
+        "source_url": item.source_url,
+        "source_title": item.source_title,
+        "snippet": item.snippet[:2000],
+        "usable": item.usable,
+        "flag": item.flag,
     }
 
 
@@ -537,6 +647,194 @@ def save_topic_test(topic: str, items: list[TestItem]) -> None:
         json.dumps([_item_dict(item) for item in items], indent=2),
         encoding="utf-8",
     )
+
+
+GROUND_PROMPT = """You are writing an answer key using ONLY the evidence below.
+
+Question: {q}
+Evidence:
+\"\"\"
+{evidence}
+\"\"\"
+
+Using only the evidence, reply with JSON:
+{{"answer": "one or two sentences", "facts": ["short fact", "short fact"]}}
+
+Rules:
+- Every fact must be a short keyword or number that appears in the evidence, 1 to 4 words.
+- Give 1 to 3 facts. Do not use facts that only repeat words from the question.
+- If the evidence does not answer the question, reply with exactly NOT_FOUND and nothing else."""
+
+CHECK_PROMPT = """Answer this question from your own knowledge in one short sentence.
+Do not explain, do not add caveats, just answer.
+
+Question: {q}"""
+
+
+def ground_quiz(items: list[TestItem], teacher, settings: dict, budget=None, log=None) -> list[TestItem]:
+    """
+    Replace teacher-written keys with keys grounded in real sources.
+
+    Runs once, when the quiz is written. Every topic item ends up labelled
+    source-backed, computed, or unverified, and the label comes from the
+    evidence, never from the model claiming it is right.
+    """
+    from . import sources as src
+    from .data_gen import _extract_json
+
+    log = log or (lambda _m: None)
+    out: list[TestItem] = []
+    for item in items:
+        if item.group != "topic":
+            out.append(item)
+            continue
+
+        evidence = src.gather(item.question, settings)
+        if evidence.label == "computed":
+            item.label = "computed"
+            item.answer = evidence.note.replace("Solved with sympy: ", "").strip() or item.answer
+            item.facts = [item.answer]
+            item.snippet = evidence.snippets[0].text if evidence.snippets else ""
+            out.append(item)
+            continue
+
+        if evidence.label != "source-backed":
+            item.label = "unverified"
+            item.flag = "Teacher wrote this key; no source confirmed it."
+            out.append(item)
+            continue
+
+        snippet_text = "\n\n".join(s.text for s in evidence.snippets)[:2600]
+        prompt = GROUND_PROMPT.replace("{q}", item.question).replace("{evidence}", snippet_text)
+        prompt = prompt.replace("{{", "{").replace("}}", "}")
+        content = ""
+        for attempt in range(2):
+            if budget is not None and not budget.allow(prompt, 400):
+                break
+            try:
+                content, finish = teacher.ask(
+                    prompt, max_tokens=400, temperature=0.0, system=JUDGE_SYSTEM
+                )
+            except Exception:
+                continue
+            if budget is not None:
+                budget.add(
+                    getattr(teacher, "last_prompt_tokens", 0),
+                    getattr(teacher, "last_completion_tokens", 0),
+                )
+            if content and finish != "length":
+                break
+            content = ""
+
+        if not content or "NOT_FOUND" in content.upper():
+            item.label = "unverified"
+            item.flag = "The sources did not answer this question."
+            out.append(item)
+            continue
+
+        data = _extract_json(content)
+        answer = str((data or {}).get("answer") or "").strip()
+        facts = [str(f).strip() for f in ((data or {}).get("facts") or []) if str(f).strip()][:3]
+        if not answer or not facts or not src.facts_supported(facts, evidence.snippets, item.question):
+            item.label = "unverified"
+            item.flag = "The source did not clearly support the key facts."
+            out.append(item)
+            continue
+
+        # The link must be the page the facts came from, and that page must be
+        # about the thing the question asks about.
+        best = src.best_snippet_for(facts, evidence.snippets) or evidence.snippets[0]
+        if not src.relates_to_question(best, item.question, facts):
+            item.label = "unverified"
+            item.flag = "The best match was not about this question, so it was not used."
+            out.append(item)
+            continue
+        # A key that introduces a year the question never mentioned is probably
+        # about a different event, even when the page itself is relevant.
+        question_years = set(re.findall(r"\b(1[0-9]{3}|20[0-9]{2})\b", item.question))
+        key_years = set(re.findall(r"\b(1[0-9]{3}|20[0-9]{2})\b", answer))
+        if question_years and key_years and not (question_years & key_years):
+            item.label = "unverified"
+            item.flag = "The key answered with a different date than the question asked about."
+            out.append(item)
+            continue
+        # The key must mention the specific event the question names. "Fourth
+        # Crusade" answered with a 1453 Ottoman capture is a different event,
+        # however well sourced the page is.
+        event_words = {
+            w.lower()
+            for w in re.findall(r"[A-Za-z]+", item.question)
+            if w.lower() in {"crusade", "crusades", "fall", "sack", "plague", "schism", "dynasty", "siege", "battle"}
+        }
+        if event_words:
+            answer_blob = (answer + " " + " ".join(facts)).lower()
+            if not any(word in answer_blob for word in event_words):
+                item.label = "unverified"
+                item.flag = "The key was about a different event than the question named."
+                out.append(item)
+                continue
+        if not src.facts_supported(facts, [best], item.question):
+            item.label = "unverified"
+            item.flag = "The facts were not found on the linked page."
+            out.append(item)
+            continue
+
+        item.answer = answer
+        item.facts = facts
+        item.label = "source-backed"
+        item.source_url = best.url
+        item.source_title = best.title
+        item.snippet = best.text[:1500]
+        item.flag = ""
+        out.append(item)
+
+    counts: dict[str, int] = {}
+    for item in out:
+        if item.group == "topic":
+            counts[item.label] = counts.get(item.label, 0) + 1
+    log("Quiz labels: " + ", ".join(f"{counts[key]} {key}" for key in sorted(counts)))
+    return out
+
+
+def answer_key_check(items: list[TestItem], teacher, budget=None) -> list[TestItem]:
+    """
+    Ask the teacher every source-backed question again without showing the key.
+
+    A question it answers differently is likely a bad question or a bad key, so
+    it is flagged and dropped from scoring by default. A consistency check, not
+    a source of truth.
+    """
+    for item in items:
+        if item.group != "topic" or item.label != "source-backed":
+            continue
+        prompt = CHECK_PROMPT.replace("{q}", item.question)
+        if budget is not None and not budget.allow(prompt, 200):
+            continue
+        try:
+            content, finish = teacher.ask(
+                prompt, max_tokens=200, temperature=0.0, system=JUDGE_SYSTEM
+            )
+        except Exception:
+            continue
+        if budget is not None:
+            budget.add(
+                getattr(teacher, "last_prompt_tokens", 0),
+                getattr(teacher, "last_completion_tokens", 0),
+            )
+        if not content or finish == "length":
+            continue
+        if _facts_hit(content, item.facts) == 0:
+            # Its own answer missed every saved fact, so the key may be wrong.
+            item.usable = False
+            item.flag = (
+                "The teacher answered this differently when asked again, so the key may be wrong."
+            )
+    return items
+
+
+def usable_topic_items(items: list[TestItem]) -> list[TestItem]:
+    return [i for i in items if i.group != "topic" or i.usable]
+
 
 
 def ensure_topic_test(

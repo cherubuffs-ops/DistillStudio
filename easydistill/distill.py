@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import data_gen, evaluate, model, runs
-from .config import DATA_DIR
+from .config import DATA_DIR, load_settings as load_config_settings
 from .gpu import (
     clear_student_vram,
     clear_teacher_vram,
@@ -86,6 +86,12 @@ class DistillState:
     message: str = "Idle."
     # Every distinct message this run has been in, for the progress timeline.
     stages: list[str] = field(default_factory=list)
+    # Everything the grader saw for the last scored model.
+    graded: list[dict] = field(default_factory=list)
+    # The first round's starting score, so the headline never moves per round.
+    started_at: float = 0.0
+    start_score: float = 0.0
+    start_general: float = 0.0
     history: list[dict] = field(default_factory=list)
     stopped_reason: str = ""
     before_vs_after: list[dict] = field(default_factory=list)
@@ -254,13 +260,19 @@ class DistillJob:
                 "pairs": st.pairs_made,
                 "spent_usd": round(st.spent_usd, 4),
                 "general": st.general_score,
-                "before": last.get("before", record.get("before")),
-                "after": last.get("score", record.get("before")),
+                # The headline is the run's own story: where it started, and the
+                # best score it actually kept. A discarded last round must not
+                # become the "after" number.
+                "before": round(st.start_score, 2) if st.start_score else None,
+                "after": round(st.best_score, 2) if st.best_score else None,
                 "kept": st.kept_rounds > 0,
+                "no_gain": bool(st.complete and st.kept_rounds == 0 and st.history),
                 "kept_rounds": st.kept_rounds,
                 "adapter": st.best_adapter,
                 "history": st.history,
                 "answers": st.before_vs_after[:6],
+                "graded": st.graded[:60],
+                "unscored": sum(1 for row in st.graded if row.get("unscored")),
                 "stages": st.stages,
                 "error": st.stopped_reason[:600],
                 "minutes": round((time.time() - record.get("_t0", time.time())) / 60, 1),
@@ -387,6 +399,22 @@ class DistillJob:
                 )
                 if local_teacher:
                     record_teacher_vram(_teacher_usage_gb(teacher))
+                # Ground every key in a real source when the quiz is new. This
+                # runs once; the quiz is reused after that, so scores stay
+                # comparable and lookups are never repeated at grading time.
+                settings_now = load_config_settings()
+                if (settings_now.get("fact_sources") or {}).get("mode", "wikipedia") != "off":
+                    unreviewed = [i for i in items if i.group == "topic" and not i.label]
+                    if unreviewed:
+                        st.message = "Checking the quiz against your sources..."
+                        items = evaluate.ground_quiz(
+                            items,
+                            teacher,
+                            settings_now,
+                            budget=ledger,
+                            log=lambda m: setattr(self.state, "message", m),
+                        )
+                        evaluate.save_topic_test(cfg.topic.strip(), items)
             else:
                 items = evaluate.load_test_set()
             if cfg.eval_items and len(items) > cfg.eval_items:
@@ -499,6 +527,11 @@ class DistillJob:
                 before = self._score(cfg, items=items, teacher=teacher, adapter=st.best_adapter)
                 st.last_score = before.topic_score
                 st.general_score = before.general_score
+                if st.start_score == 0.0:
+                    # Remember the first round's starting point. The headline uses
+                    # this, so later rounds never shift the "before" number.
+                    st.start_score = before.topic_score
+                    st.start_general = before.general_score
                 self._save()
 
                 # ---- 3. train --------------------------------------
@@ -536,8 +569,19 @@ class DistillJob:
                 )
                 after = after_report.topic_score
                 st.general_score = after_report.general_score
+                # Keep every graded answer, not just three samples, so the results
+                # screen can show what was checked and Marcus can spot-check it.
+                self.state.graded = after_report.detail
+                if after_report.unscored:
+                    st.message = (
+                        f"Round {st.round}: {after_report.unscored} answer(s) could not be "
+                        "graded and were left out of the score."
+                    )
 
                 kept = should_keep(before.topic_score, after)
+                general_drop = before.general_score - after_report.general_score
+                general_ok = general_drop <= 15.0
+                kept = kept and general_ok
                 entry = {
                     "round": st.round,
                     "score": round(after, 2),
@@ -549,6 +593,7 @@ class DistillJob:
                     "pairs": st.pairs_made,
                     "general_score": round(st.general_score, 2),
                     "before_general": round(before.general_score, 2),
+                    "unscored": after_report.unscored,
                     "when": time.strftime("%H:%M:%S"),
                 }
                 st.history.append(entry)
@@ -565,6 +610,13 @@ class DistillJob:
                     st.message = (
                         f"Round {st.round} kept: {before.topic_score:.1f} -> {after:.1f}"
                     )
+                elif not general_ok:
+                    st.message = (
+                        f"Round {st.round} discarded: the topic score rose to {after:.1f}, "
+                        f"but general ability fell {general_drop:.0f} points "
+                        f"({before.general_score:.0f} to {after_report.general_score:.0f}), "
+                        "so it was not kept."
+                    )
                 else:
                     # Rolling back means not using this adapter for future rounds.
                     # The files stay on disk so nothing is lost, and the next round
@@ -579,10 +631,13 @@ class DistillJob:
 
                     models_io.free_teacher_gpu(getattr(teacher, "base_url", ""))
                     model._clear_vram()
-                st.before_vs_after = self._compare(items, cfg, adapter)
+                # Compare against the best model this run has kept, not the round
+                # that was just thrown away.
+                compare_adapter = st.best_adapter or adapter
+                st.before_vs_after = self._compare(items, cfg, compare_adapter)
                 if cfg.use_preferences:
                     st.message = f"Round {st.round}: building preference pairs"
-                    pref_adapter = self._preferences(cfg, teacher, local_teacher, adapter)
+                    pref_adapter = self._preferences(cfg, teacher, local_teacher, compare_adapter)
                     if pref_adapter:
                         st.message = f"Round {st.round}: scoring the preference model"
                         pref_report = self._score(
@@ -648,8 +703,10 @@ class DistillJob:
         replies: list[str] = []
         try:
             for item in items:
+                # 512 tokens, not 180: a reasoned answer that gets cut off before
+                # it states a required fact would be marked wrong for no reason.
                 replies.append(
-                    model.CHAT.reply(item.question, [], max_new_tokens=180, deterministic=True)
+                    model.CHAT.reply(item.question, [], max_new_tokens=512, deterministic=True)
                 )
         finally:
             model.CHAT.unload()
