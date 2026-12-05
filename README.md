@@ -1,5 +1,5 @@
 ﻿<p align="center">
-  <img src="web/screenshot.png" alt="DistillStudio start screen" width="760">
+  <img src="web/screenshot.png" alt="DistillStudio start screen: type a topic, then pick the models and a budget" width="760">
 </p>
 
 # DistillStudio
