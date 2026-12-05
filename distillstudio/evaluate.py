@@ -48,18 +48,33 @@ def keyword_score(answer: str, reference: str) -> float:
     return len(ref & got) / len(ref)
 
 
-_NUM = re.compile(r"-?\d+(?:\.\d+)?")
+# A number the answer is really about, not digits buried inside a word.
+# "DDR5", "PCIe", "RTX 5070 Ti" and "AM5" all contain digits, but those digits
+# are part of a name, not a quantity the answer has to agree on. Searching for
+# a bare number matched "5" inside "DDR5" and then accepted any reply that
+# contained a 5 anywhere, which scored "16GB DDR4" as a correct answer to
+# "DDR5". Numbers must stand alone, with no letter or digit touching them.
+_NUM = re.compile(r"(?<![A-Za-z0-9])-?\d+(?:\.\d+)?(?![A-Za-z0-9])")
 
 
 def numeric_match(answer: str, expected: str) -> bool:
-    """True if the expected number appears in the answer."""
+    """
+    True when every number the key asks for appears in the answer.
+
+    All of them, not just the last one: a key saying "PCI Express 5.0, Ryzen
+    7000 series" was passing an answer that mentioned 5.0 but never 7000,
+    because only the final number was compared.
+
+    Numbers are read as standalone tokens, so "AM5" does not satisfy a key that
+    asks for "5.0", and "DDR4" does not satisfy "DDR5".
+    """
     want = _NUM.findall(expected.replace(",", ""))
     got = _NUM.findall(answer.replace(",", ""))
     if not want or not got:
         return False
     try:
-        w = float(want[-1])
-        return any(abs(float(g) - w) < 1e-6 for g in got)
+        have = [float(g) for g in got]
+        return all(any(abs(g - float(w)) < 1e-6 for g in have) for w in want)
     except ValueError:
         return False
 
@@ -417,19 +432,38 @@ def exact_points(reply: str, expected: str) -> float:
     Whole-word matching matters: the old substring test scored "no" as present
     in "I do not know", and "12" inside "2012". Numbers and words are both
     checked on word boundaries now.
+
+    A key that is a bare quantity ("330", "5.0") is checked as a number. A key
+    that merely contains digits inside a name ("DDR5", "AM5", "PCIe 5.0") is
+    checked as words, because the name is the answer: "DDR4" is a different
+    product from "DDR5", not a number that is close to it.
     """
     reply = (reply or "").strip()
     expected = (expected or "").strip()
     if not reply or not expected:
         return 0.0
-    if _NUM.search(expected) and numeric_match(reply, expected):
+
+    # Only a key that is essentially just a number is graded as a number.
+    bare_number = bool(_NUM.fullmatch(expected.replace(",", "")))
+    if bare_number and numeric_match(reply, expected):
         return 10.0
+
     want = re.sub(r"[^a-z0-9]+", " ", expected.lower()).strip()
     if not want:
         return 0.0
     folded = re.sub(r"[^a-z0-9]+", " ", reply.lower()).strip()
     pattern = r"(?<![a-z0-9])" + re.escape(want) + r"(?![a-z0-9])"
-    return 10.0 if re.search(pattern, folded) else 0.0
+    if re.search(pattern, folded):
+        return 10.0
+
+    # A longer key that names several numbers ("Ryzen 7000 series with PCI
+    # Express 5.0") is not a phrase to copy verbatim, but the numbers in it are
+    # still the point of the answer. Every one of them must appear. This is safe
+    # now that numbers are matched as standalone tokens: "DDR4" no longer
+    # satisfies "DDR5", so the DDR4 answer cannot sneak through on "3200MHz".
+    if _NUM.findall(expected) and numeric_match(reply, expected):
+        return 10.0
+    return 0.0
 
 
 def exact_reason(reply: str, expected: str) -> str:
@@ -602,6 +636,14 @@ def score_answers(
         points: float | None
         if item.method == "exact" or item.kind in {"short", "math", "general"} and item.method != "judge":
             points = exact_points(reply, item.answer)
+            # Say how this was graded. Leaving "checks" empty made the screen
+            # print "no verdict" over a real, deterministic 10 or 0, which reads
+            # as if the grader had failed and the points were a guess.
+            checks = {
+                "verdict": "checked exactly" if points else "answer not found",
+                "basis": "exact",
+                "expected": item.answer[:120],
+            }
         elif item.group == "general":
             points = exact_points(reply, item.answer)
         elif teacher is not None:
@@ -985,6 +1027,16 @@ def ensure_topic_test(
             # A question does not have to end in a question mark. Teachers write
             # "Explain how clouds form" as often as "How do clouds form?", and
             # rejecting those threw away most of a perfectly good quiz.
+            #
+            # A short answer must be short. The prompt asks for at most 6 words,
+            # but Grok once returned "AM5 Ryzen 7000 series processors added
+            # support for PCI Express 5.0" as the key for a short question. Graded
+            # exactly, that can only be answered by copying the whole sentence,
+            # so the item is unusable. Demote it to an open question, which a
+            # judge grades on meaning, rather than silently scoring every real
+            # answer zero or letting a number coincidence score it ten.
+            if len(answer.split()) > 6 and kind == "short":
+                kind, method = "open", "judge"
             facts = []
             for fact in raw.get("facts") or []:
                 text = str(fact).strip().strip(".,;")

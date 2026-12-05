@@ -21,6 +21,7 @@ SUITES = [
     ("teacher context", "tools/context_check.py"),
     ("video memory attribution", "tools/vram_attribution_check.py"),
     ("live progress", "tools/progress_check.py"),
+    ("exact answer marking", "tools/exact_match_check.py"),
 ]
 
 

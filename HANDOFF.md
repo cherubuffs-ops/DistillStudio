@@ -244,8 +244,7 @@ reduced to match so the numbers still add up. The kind is stored on the run reco
 and restored on restart, because the live flag is module state and is lost when the
 server restarts. `tools/vram_attribution_check.py` locks all of it.
 
-### 4.22 A long step must report a number, not just a name
-"Preference rounds" covered three separate long steps (the student sampling answers,
+### 4.22 A long step must report a number, not just a name"Preference rounds" covered three separate long steps (the student sampling answers,
 the teacher comparing them, a short DPO pass) and reported nothing in between, so
 the screen looked hung for minutes. Every long loop now calls `_set_progress(done,
 total, label)`, which rewrites the message as
@@ -260,6 +259,38 @@ counter plus a bar scaled by the real fraction. Notes:
   counting message fall through to a generic "Working"; it is removed by its own
   shape (`· 42 of 204 answers`) rather than by splitting on `·`, because some real
   stage text ("42 of 204 questions · writing Delta-V...") contains the same separator.
+
+### 4.23 A digit inside a name is not a number
+A wrong answer scored **10.0/10** on the AM5 run. It was not the teacher's fault: the
+teacher was never asked. Short answers are marked exactly, and two defects in
+`exact_points` were handing out full marks.
+
+- `_NUM` had no word boundaries, so the key `DDR5` matched the digit `5` *inside the
+  word*, and the answer took the number-grading path. **A key with digits in a name
+  must be compared as a name.** A key is graded as a bare number only when the whole
+  key is a number (`_NUM.fullmatch`).
+- `numeric_match` compared only the **last** number in the key, so any reply
+  containing that digit anywhere scored. It now requires **every** number in the key,
+  and numbers must be standalone tokens: `AM5` does not satisfy `5.0`, and `DDR4`
+  does not satisfy `DDR5`. (`RTX 5070 Ti` is not a `5`.)
+
+Measured effect on the AMD AM5 run: the student answered `16GB DDR4` to `DDR5` and
+"not PCIe 5.0" to a PCIe 5.0 key, and both scored 10.0. Recomputing the whole run with
+the fix moved the topic score **25.12 → 14.40**. The general slice did not move
+(66.67), because its maths keys were already bare numbers.
+
+Two related fixes:
+- **Validate short answers, not just facts.** The prompt asks for a short answer of at
+  most 6 words, but Grok returned a whole sentence as the key. Graded exactly, only a
+  verbatim copy could score, so `_add` now demotes an over-long `short` answer to an
+  `open` question, where a judge marks it on meaning.
+- **Name the check.** Exact items left `checks` empty, so the screen printed
+  "no verdict" over a real, deterministic 0/10 — which reads as if grading had failed
+  and the points were a guess. Exact items now record `basis: "exact"`, and the page
+  says `answer not found — key was "DDR5"` or `exact match`.
+
+`tools/exact_match_check.py` locks all of it, including the two literal answers from
+the run that scored 10.0.
 
 ---
 

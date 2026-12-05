@@ -622,13 +622,21 @@ function renderSpotcheck(run) {
   spotItems.forEach((row, index) => {
     const card = document.createElement("div");
     card.className = "answer";
-    const verdict = (row.checks && row.checks.verdict) || "no verdict";
+    const c = row.checks || {};
+    // Say how the grade was reached, not just a word. An exact check is a real
+    // result: labelling a deterministic 0/10 as though the grader had failed
+    // made a correct mark look like it had not been marked at all.
+    const verdict =
+      c.basis === "exact"
+        ? (c.verdict === "checked exactly" ? "exact match" : "answer not found")
+        : (c.verdict || "not graded");
+    const detail = c.basis === "exact" && c.expected ? ` — key was "${c.expected}"` : "";
     card.innerHTML = `
       <h3>${escapeHtml(row.q)}</h3>
       <div class="pair"><div class="label">Key</div><div class="body ref">${escapeHtml(row.expected || "")}</div></div>
       <div class="pair"><div class="label">Facts</div><div class="body ref">${escapeHtml((row.facts || []).join(", ") || "(none)")}</div></div>
       <div class="pair"><div class="label">Student</div><div class="body">${escapeHtml((row.reply || "").slice(0, 400))}</div></div>
-      <div class="pair"><div class="label">Grade</div><div class="body">${escapeHtml(verdict)} · ${Number(row.points || 0).toFixed(1)}/10</div></div>
+        <div class="pair"><div class="label">Grade</div><div class="body">${escapeHtml(verdict + detail)} · ${Number(row.points || 0).toFixed(1)}/10</div></div>
       <div class="row">
         <button class="ghost small-btn" data-vote="agree" type="button">I agree</button>
         <button class="ghost small-btn" data-vote="disagree" type="button">I disagree</button>
