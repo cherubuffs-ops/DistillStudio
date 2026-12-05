@@ -273,3 +273,22 @@ dialog::backdrop { background: rgba(4, 7, 10, 0.7); }
   border-radius: 10px; padding: 10px 12px;
   color: #fcd34d; font-size: 13px; margin: 10px 0;
 }
+
+/* Quiz review rows */
+.review-row {
+  display: flex; gap: 14px; align-items: flex-start;
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: 14px; padding: 14px 16px; margin-bottom: 10px;
+}
+.review-main { flex: 1; min-width: 0; }
+.review-q { font-size: 15px; margin-bottom: 6px; line-height: 1.45; }
+.badge.source-backed { color: var(--accent-2); border-color: rgba(139, 224, 194, 0.45); margin-right: 6px; }
+.badge.computed { color: var(--accent); border-color: rgba(106, 169, 255, 0.45); margin-right: 6px; }
+.badge.unverified { color: var(--muted); border-color: var(--line); margin-right: 6px; }
+textarea {
+  display: block; width: 100%; margin-top: 6px; padding: 10px 12px;
+  border-radius: 12px; border: 1px solid var(--line);
+  background: var(--bg-soft); color: var(--ink); font: inherit; font-size: 14px;
+  resize: vertical;
+}
+code { background: var(--bg-soft); border-radius: 4px; padding: 1px 5px; font-size: 13px; }

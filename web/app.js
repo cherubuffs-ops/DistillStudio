@@ -1,6 +1,6 @@
 // EasyDistill front end. Plain JS, no build step, served from the local server.
 
-const SCREENS = ["topic", "models", "cap", "start", "progress", "results", "history"];
+const SCREENS = ["topic", "models", "cap", "start", "review", "progress", "results", "history"];
 const STEP_ORDER = ["topic", "models", "cap", "start"];
 let currentRun = null;
 let activeView = "new";
@@ -134,6 +134,7 @@ function payload() {
     rounds: Number($("rounds").value || 1),
     epochs: Number($("epochs").value || 1),
     lr: Number($("lr").value || 0.00002),
+    skip_review: $("skip-review").checked,
   };
 }
 
@@ -287,6 +288,108 @@ $("start").onclick = async () => {
   showScreen("progress");
 };
 
+// ---------------------------------------------------------------- quiz review
+let reviewItems = [];
+
+function labelBadge(item) {
+  const label = item.label || "unverified";
+  const text =
+    label === "source-backed" ? "Source-backed"
+      : label === "computed" ? "Computed"
+        : "Unverified";
+  return `<span class="badge ${label}">${text}</span>`;
+}
+
+function renderReview(data) {
+  reviewItems = (data.items || []).map((item) => ({ ...item }));
+  const list = $("review-list");
+  list.innerHTML = "";
+  const topicItems = reviewItems.filter((i) => i.group === "topic");
+  const counts = { "source-backed": 0, computed: 0, unverified: 0 };
+  for (const item of topicItems) counts[item.label || "unverified"] += 1;
+  $("review-summary").textContent =
+    `${topicItems.length} questions: ${counts["source-backed"]} source-backed, ` +
+    `${counts.computed} computed, ${counts.unverified} unverified.`;
+
+  for (const item of topicItems) {
+    const row = document.createElement("div");
+    row.className = "review-row";
+    const facts = (item.facts || []).join(", ");
+    const link = item.source_url
+      ? `<a href="${escapeHtml(item.source_url)}" target="_blank" rel="noopener">${escapeHtml(item.source_title || "open source")}</a>`
+      : "";
+    row.innerHTML = `
+      <div class="review-main">
+        <div class="review-q">${labelBadge(item)} ${escapeHtml(item.question)}</div>
+        <div class="quiet small">Key: ${escapeHtml(item.answer || "(none)")}</div>
+        ${facts ? `<div class="quiet small">Facts: ${escapeHtml(facts)}</div>` : ""}
+        ${item.flag ? `<div class="tip small">${escapeHtml(item.flag)}</div>` : ""}
+        ${item.snippet ? `<details><summary class="quiet small">${link || "show evidence"}</summary><p class="quiet small">${escapeHtml(item.snippet.slice(0, 600))}</p></details>` : link ? `<div class="small">${link}</div>` : ""}
+      </div>
+      <button class="ghost small-btn" type="button">Delete</button>`;
+    row.querySelector("button").onclick = () => {
+      reviewItems = reviewItems.filter((i) => i !== item);
+      renderReview({ items: reviewItems });
+    };
+    list.appendChild(row);
+  }
+}
+
+async function openReview() {
+  const body = payload();
+  const data = await fetch(`/api/quiz/${encodeURIComponent(body.topic)}`).then((r) => r.json());
+  if (!data.ok) {
+    $("review-msg").textContent = data.message;
+    return;
+  }
+  renderReview(data);
+  showScreen("review");
+}
+
+$("review-skip").onclick = () => showScreen("start");
+$("review-start").onclick = async () => {
+  const body = payload();
+  const extra = $("review-paste").value
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (const line of extra) {
+    const parts = line.split("|").map((p) => p.trim());
+    if (parts.length >= 2 && parts[0].length > 7) {
+      reviewItems.push({
+        question: parts[0],
+        answer: parts[1],
+        facts: parts[2] ? parts[2].split(",").map((f) => f.trim()).filter(Boolean) : [],
+        group: "topic",
+        kind: "open",
+        method: "judge",
+        label: "unverified",
+        usable: true,
+      });
+    }
+  }
+  $("review-msg").textContent = "Saving the quiz…";
+  const saved = await fetch("/api/quiz/save", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ topic: body.topic, questions: reviewItems }),
+  }).then((r) => r.json());
+  if (!saved.ok) {
+    $("review-msg").textContent = saved.message;
+    return;
+  }
+  $("review-msg").textContent = "";
+  showScreen("start");
+};
+
+$("review-rewrite").onclick = async () => {
+  const body = payload();
+  $("review-msg").textContent = "Clearing the quiz…";
+  await fetch(`/api/quiz/${encodeURIComponent(body.topic)}/rewrite`, { method: "POST" });
+  $("review-msg").textContent = "Cleared. Start the run and a new quiz will be written.";
+  showScreen("start");
+};
+
 $("stop").onclick = async () => {
   const data = await fetch("/api/runs/stop", { method: "POST" }).then((r) => r.json());
   $("progress-msg").textContent = data.message;
@@ -363,16 +466,39 @@ function renderResults(run) {
   $("results-topic").textContent =
     `${run.topic || ""} · ${run.pairs || 0} questions · ${money(run.spent_usd)} spent · ${run.minutes ? run.minutes + " min" : ""}`;
   $("score-before").textContent = before.toFixed(1);
-  $("score-after").textContent = after.toFixed(1);
+  $("score-after").textContent = run.no_gain || !run.kept ? "none kept" : after.toFixed(1);
   $("score-general").textContent = Number(run.general || run.general_score || 0).toFixed(0);
-  $("results-msg").textContent =
-    after > before
-      ? "Kept: the topic score went up on a quiz the training data could not see."
-      : "Not kept: it did not beat the model you started with.";
+
+  if (run.no_gain) {
+    $("results-msg").textContent =
+      "No round beat the starting model, so the original model is the result. Nothing was kept.";
+  } else if (after > before) {
+    $("results-msg").textContent =
+      "Kept: the score went up on a quiz the training data could not see.";
+  } else {
+    $("results-msg").textContent = "Not kept: it did not beat the model you started with.";
+  }
+
+  // The verified/unverified split, in plain words.
+  const split = $("results-split");
+  const vn = Number(run.verified_n || 0);
+  const un = Number(run.unverified_n || 0);
+  if (vn + un > 0) {
+    const parts = [];
+    if (vn) parts.push(`Verified ${Number(run.verified_score || 0).toFixed(0)} (${vn} questions)`);
+    if (un) parts.push(`Unverified ${Number(run.unverified_score || 0).toFixed(0)} (${un} questions)`);
+    split.textContent = parts.join(" · ") + ".";
+  } else {
+    split.textContent = "";
+  }
+  if (run.unscored) {
+    split.textContent += ` ${run.unscored} item(s) could not be graded and were left out.`;
+  }
 
   const box = $("answers");
   box.innerHTML = "";
   $("results-chart").innerHTML = scoreChart(run.history || []);
+  renderSpotcheck(run);
   const rows = run.answers || [];
   const seen = new Set();
   for (const row of rows) {
@@ -387,6 +513,67 @@ function renderResults(run) {
   }
   showScreen("results");
   loadAdapters();
+}
+
+// ---------------------------------------------------------------- spot check
+let spotItems = [];
+let spotVotes = { agree: 0, disagree: 0 };
+
+function renderSpotcheck(run) {
+  const box = $("spotcheck");
+  box.innerHTML = "";
+  spotVotes = { agree: 0, disagree: 0 };
+  $("spotcheck-msg").textContent = "";
+  const graded = (run.graded || []).filter((row) => row && row.group === "topic" && !row.unscored);
+  if (!graded.length) {
+    box.innerHTML = '<p class="quiet small">This run did not save graded answers.</p>';
+    return;
+  }
+  // A steady sample, not random, so the same run always shows the same ten.
+  const step = Math.max(1, Math.floor(graded.length / 10));
+  spotItems = graded.filter((_, index) => index % step === 0).slice(0, 10);
+
+  spotItems.forEach((row, index) => {
+    const card = document.createElement("div");
+    card.className = "answer";
+    const verdict = (row.checks && row.checks.verdict) || "no verdict";
+    card.innerHTML = `
+      <h3>${escapeHtml(row.q)}</h3>
+      <div class="pair"><div class="label">Key</div><div class="body ref">${escapeHtml(row.expected || "")}</div></div>
+      <div class="pair"><div class="label">Facts</div><div class="body ref">${escapeHtml((row.facts || []).join(", ") || "(none)")}</div></div>
+      <div class="pair"><div class="label">Student</div><div class="body">${escapeHtml((row.reply || "").slice(0, 400))}</div></div>
+      <div class="pair"><div class="label">Grade</div><div class="body">${escapeHtml(verdict)} · ${Number(row.points || 0).toFixed(1)}/10</div></div>
+      <div class="row">
+        <button class="ghost small-btn" data-vote="agree" type="button">I agree</button>
+        <button class="ghost small-btn" data-vote="disagree" type="button">I disagree</button>
+      </div>`;
+    card.querySelectorAll("button").forEach((button) => {
+      button.onclick = () => {
+        if (card.dataset.voted) return;
+        card.dataset.voted = "1";
+        spotVotes[button.dataset.vote] += 1;
+        card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+        updateSpotcheckMsg();
+      };
+    });
+    box.appendChild(card);
+  });
+  $("spotcheck-msg").textContent = "Vote on as many as you like.";
+}
+
+function updateSpotcheckMsg() {
+  const total = spotVotes.agree + spotVotes.disagree;
+  if (!total) return;
+  $("spotcheck-msg").textContent =
+    `You agreed with ${spotVotes.agree} of ${total} grade${total === 1 ? "" : "s"} you checked.`;
+  // Save the vote on the run record so it is not lost.
+  if (currentRun && currentRun.id) {
+    fetch(`/api/runs/${currentRun.id}/spotcheck`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(spotVotes),
+    }).catch(() => {});
+  }
 }
 
 function answerCard(question, before, after, reference) {
@@ -505,9 +692,23 @@ $("gear").onclick = async () => {
   $("set-price-name").value = first;
   $("set-price-in").value = row.prompt;
   $("set-price-out").value = row.completion;
+  const sources = data.fact_sources || {};
+  $("set-sources").value = sources.mode || "wikipedia";
+  $("set-sites").value = (sources.sites || []).join("\n");
+  $("set-notes").value = sources.notes_folder || "";
+  const grader = data.grader || {};
+  $("set-grader").value = grader.mode || "same";
+  $("set-grader-url").value = grader.url || "";
+  $("set-grader-model").value = grader.model || "";
+  $("set-grader-key").value = "";
+  $("grader-box").hidden = (grader.mode || "same") !== "separate";
   $("settings-msg").textContent = "";
   $("settings").showModal();
   loadDisk();
+};
+
+$("set-grader").onchange = () => {
+  $("grader-box").hidden = $("set-grader").value !== "separate";
 };
 
 async function loadDisk() {
@@ -548,6 +749,18 @@ $("save-settings").onclick = async () => {
       teacher_model: $("set-model").value.trim(),
       api_key: $("set-key").value,
       price_table: name ? { [name]: { prompt: priceIn, completion: priceOut } } : {},
+      fact_sources: {
+        mode: $("set-sources").value,
+        wikipedia: $("set-sources").value !== "off",
+        sites: $("set-sites").value.split("\n").map((s) => s.trim()).filter(Boolean),
+        notes_folder: $("set-notes").value.trim(),
+      },
+      grader: {
+        mode: $("set-grader").value,
+        url: $("set-grader-url").value.trim(),
+        model: $("set-grader-model").value.trim(),
+        api_key: $("set-grader-key").value || undefined,
+      },
     }),
   }).then((r) => r.json());
   msg.textContent = data.ok ? "Saved on this PC." : data.message;
@@ -573,6 +786,13 @@ events.onmessage = (event) => {
   if (!$("screen-progress").hidden) {
     if (run.status === "running" || run.status === "queued") {
       renderProgress(run);
+    } else if (run.status === "review") {
+      // The quiz is ready. Show it once, then stop re-opening it.
+      const progress = $("screen-progress");
+      if (!progress.dataset.reviewed) {
+        progress.dataset.reviewed = "1";
+        openReview();
+      }
     } else if (run.status === "done") {
       $("stop").disabled = true;
       renderResults(run);

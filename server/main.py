@@ -133,6 +133,7 @@ class RunRequest(BaseModel):
     epochs: float = 1.0
     lr: float = 2e-5
     use_reference: bool = False
+    skip_review: bool = False
 
 
 def _public_settings() -> dict:
@@ -144,6 +145,13 @@ def _public_settings() -> dict:
         "student": saved.get("last_model") or "Qwen2.5-1.5B-Instruct",
         "students": [name for name in config.MODELS if name != "Custom Hugging Face model"],
         "price_table": saved.get("price_table") or config.DEFAULT_SETTINGS["price_table"],
+        "fact_sources": saved.get("fact_sources") or {"mode": "wikipedia", "wikipedia": True, "sites": [], "notes_folder": ""},
+        "grader": {
+            "mode": (saved.get("grader") or {}).get("mode", "same"),
+            "url": (saved.get("grader") or {}).get("url", ""),
+            "model": (saved.get("grader") or {}).get("model", ""),
+            "has_key": bool((saved.get("grader") or {}).get("api_key")),
+        },
     }
 
 
@@ -163,6 +171,8 @@ class SettingsUpdate(BaseModel):
     teacher_model: str | None = None
     api_key: str | None = None
     price_table: dict[str, dict[str, float]] | None = None
+    fact_sources: dict | None = None
+    grader: dict | None = None
 
 
 @app.post("/api/settings")
@@ -196,6 +206,24 @@ def save_settings(body: SettingsUpdate) -> dict:
                 return {"ok": False, "message": "Prices cannot be negative."}
             table[clean] = {"prompt": prompt, "completion": completion}
         updates["price_table"] = table
+
+    if body.fact_sources is not None:
+        current = dict(config.load_settings().get("fact_sources") or {})
+        current.update(body.fact_sources or {})
+        mode = str(current.get("mode") or "wikipedia")
+        if mode not in {"wikipedia", "mixed", "notes", "off"}:
+            mode = "wikipedia"
+        current["mode"] = mode
+        current["wikipedia"] = bool(current.get("wikipedia", True))
+        sites = current.get("sites") or []
+        current["sites"] = [str(s).strip() for s in sites if str(s).strip()][:10]
+        updates["fact_sources"] = current
+
+    if body.grader is not None:
+        current = dict(config.load_settings().get("grader") or {})
+        current.update(body.grader or {})
+        current["mode"] = "separate" if str(current.get("mode")) == "separate" else "same"
+        updates["grader"] = current
 
     config.save_settings(updates)
     return {"ok": True, "settings": _public_settings()}
@@ -375,6 +403,7 @@ def start_run(body: RunRequest) -> dict:
             use_reference=bool(body.use_reference),
             epochs=max(0.1, min(5.0, float(body.epochs))),
             learning_rate=float(body.lr),
+            skip_review=bool(body.skip_review),
         )
         if cfg.base_repo:
             # Fail here, with a readable message, rather than deep in training.
@@ -418,6 +447,86 @@ def start_run(body: RunRequest) -> dict:
     return {"ok": True, "run": run}
 
 
+@app.get("/api/quiz/{topic}")
+def get_quiz(topic: str) -> dict:
+    """The quiz for a topic, for the review screen."""
+    from easydistill import evaluate
+
+    items = evaluate.load_topic_test(topic)
+    if not items:
+        return {"ok": False, "message": "No quiz saved for that topic yet."}
+    return {"ok": True, "topic": topic, "items": [evaluate._item_dict(i) for i in items]}
+
+
+class QuizEdit(BaseModel):
+    topic: str
+    questions: list[dict]
+
+
+@app.post("/api/quiz/save")
+def save_quiz(body: QuizEdit) -> dict:
+    """
+    Save a reviewed quiz.
+
+    Marcus can delete questions, and paste his own. The quiz is then locked and
+    reused, so every later run is scored on exactly the same questions.
+    """
+    from easydistill import evaluate
+
+    topic = (body.topic or "").strip()
+    if len(topic) < 3:
+        return {"ok": False, "message": "Type a topic first."}
+
+    existing = {i.question: i for i in evaluate.load_topic_test(topic)}
+    items: list[evaluate.TestItem] = []
+    for raw in body.questions:
+        question = str(raw.get("question") or raw.get("q") or "").strip()
+        if len(question) < 8:
+            continue
+        answer = str(raw.get("answer") or raw.get("a") or "").strip()
+        prior = existing.get(question)
+        if prior is not None:
+            prior.answer = answer or prior.answer
+            prior.facts = [str(f).strip() for f in raw.get("facts") or [] if str(f).strip()][:3]
+            prior.usable = bool(raw.get("usable", True))
+            items.append(prior)
+            continue
+        facts = [str(f).strip() for f in raw.get("facts") or [] if str(f).strip()][:3]
+        items.append(
+            evaluate.TestItem(
+                kind=str(raw.get("kind") or "open"),
+                group=str(raw.get("group") or "topic"),
+                method=str(raw.get("method") or "judge"),
+                question=question,
+                answer=answer,
+                facts=facts,
+                label=str(raw.get("label") or "unverified"),
+                source_url=str(raw.get("source_url") or ""),
+                source_title=str(raw.get("source_title") or ""),
+                snippet=str(raw.get("snippet") or ""),
+                usable=bool(raw.get("usable", True)),
+                id=str(raw.get("id") or f"custom-{len(items)}"),
+            )
+        )
+    if not any(i.group == "topic" for i in items):
+        return {"ok": False, "message": "Keep at least one question."}
+    if not any(i.group == "general" for i in items):
+        items.extend(evaluate.GENERAL_SLICE)
+    evaluate.save_topic_test(topic, items)
+    return {"ok": True, "saved": len(items)}
+
+
+@app.post("/api/quiz/{topic}/rewrite")
+def rewrite_quiz(topic: str) -> dict:
+    """Forget the saved quiz so the next run writes a fresh one."""
+    from easydistill import evaluate
+
+    path = evaluate.topic_test_path(topic)
+    if path.exists():
+        path.unlink()
+    return {"ok": True, "message": "The quiz was cleared. The next run writes a new one."}
+
+
 @app.get("/api/runs/current")
 def current_run() -> dict:
     """The live job if one exists, otherwise the most recent saved run."""
@@ -434,6 +543,8 @@ def current_run() -> dict:
             status = "running"
         elif state.stopped_reason:
             status = "failed"
+        elif state.awaiting_review:
+            status = "review"
         elif state.complete and state.stages and any(
             "stopped" in stage.lower() for stage in state.stages
         ):
@@ -442,6 +553,8 @@ def current_run() -> dict:
             status = "stopped"
         elif state.complete:
             status = "done"
+        elif state.awaiting_review:
+            status = "review"
         else:
             status = "stopped"
         return {
@@ -555,6 +668,21 @@ def run_detail(run_id: str) -> dict:
     if not record:
         return {"ok": False, "message": "No run with that id."}
     return {"ok": True, "run": record}
+
+
+@app.post("/api/runs/{run_id}/spotcheck")
+def save_spotcheck(run_id: str, body: dict) -> dict:
+    """Store Marcus's agree/disagree votes on a run, so the check is not lost."""
+    from easydistill import runs
+
+    record = runs.load(run_id)
+    if not record:
+        return {"ok": False, "message": "No run with that id."}
+    agree = int(body.get("agree", 0) or 0)
+    disagree = int(body.get("disagree", 0) or 0)
+    record["spotcheck"] = {"agree": agree, "disagree": disagree}
+    runs.save(record)
+    return {"ok": True}
 
 
 @app.get("/api/events")

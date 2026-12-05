@@ -56,6 +56,8 @@ class RoundConfig:
     pairs_per_chunk: int = 4
     use_reference: bool = False
     use_preferences: bool = False
+    # When False, the run pauses after the quiz is written so it can be reviewed.
+    skip_review: bool = False
     base_model: str = "Qwen2.5-3B-Instruct"
     # When set, trains this Hugging Face repo instead of a built-in picker choice.
     base_repo: str = ""
@@ -92,6 +94,13 @@ class DistillState:
     started_at: float = 0.0
     start_score: float = 0.0
     start_general: float = 0.0
+    verified_score: float = 0.0
+    verified_n: int = 0
+    unverified_score: float = 0.0
+    unverified_n: int = 0
+    best_topic_score: float = 0.0
+    # True when the run has written the quiz and is waiting for a human to look.
+    awaiting_review: bool = False
     history: list[dict] = field(default_factory=list)
     stopped_reason: str = ""
     before_vs_after: list[dict] = field(default_factory=list)
@@ -252,7 +261,11 @@ class DistillJob:
                 st.stages.append(st.message)
         record.update(
             {
-                "status": "running" if st.running else ("stopped" if st.stopped_reason else "done"),
+                "status": (
+                    "review" if st.awaiting_review
+                    else "running" if st.running
+                    else ("stopped" if st.stopped_reason else "done")
+                ),
                 "round": st.round,
                 "rounds": st.total_rounds,
                 "phase": st.phase,
@@ -260,6 +273,10 @@ class DistillJob:
                 "pairs": st.pairs_made,
                 "spent_usd": round(st.spent_usd, 4),
                 "general": st.general_score,
+                "verified_score": round(st.verified_score, 2),
+                "verified_n": st.verified_n,
+                "unverified_score": round(st.unverified_score, 2),
+                "unverified_n": st.unverified_n,
                 # The headline is the run's own story: where it started, and the
                 # best score it actually kept. A discarded last round must not
                 # become the "after" number.
@@ -404,7 +421,13 @@ class DistillJob:
                 # comparable and lookups are never repeated at grading time.
                 settings_now = load_config_settings()
                 if (settings_now.get("fact_sources") or {}).get("mode", "wikipedia") != "off":
-                    unreviewed = [i for i in items if i.group == "topic" and not i.label]
+                    # "Not grounded yet" means no source was ever attached and no
+                    # flag was set. Label alone is not enough: it defaults to
+                    # "unverified", so testing it skipped grounding entirely.
+                    unreviewed = [
+                        i for i in items
+                        if i.group == "topic" and not i.source_url and not i.flag and i.label != "computed"
+                    ]
                     if unreviewed:
                         st.message = "Checking the quiz against your sources..."
                         items = evaluate.ground_quiz(
@@ -415,6 +438,30 @@ class DistillJob:
                             log=lambda m: setattr(self.state, "message", m),
                         )
                         evaluate.save_topic_test(cfg.topic.strip(), items)
+                    # A key check, so a question the teacher contradicts is caught
+                    # before any training time is spent on it.
+                    ungrounded = [i for i in items if i.group == "topic" and i.label == "source-backed"]
+                    if ungrounded:
+                        st.message = "Checking that the teacher agrees with its own keys..."
+                        items = evaluate.answer_key_check(items, teacher, budget=ledger)
+                        evaluate.save_topic_test(cfg.topic.strip(), items)
+
+            # Stop here so the quiz can be read and edited before any training
+            # time is spent. "Skip review" is the overnight path.
+            if (
+                not cfg.skip_review
+                and (cfg.topic or "").strip()
+                and teacher is not None
+                and not st.completed_rounds
+            ):
+                st.phase = "Waiting for you to check the quiz"
+                st.message = (
+                    "The quiz is written. Check it on the Review screen, then press Start training."
+                )
+                st.awaiting_review = True
+                st.running = False
+                self._save()
+                return
             else:
                 items = evaluate.load_test_set()
             if cfg.eval_items and len(items) > cfg.eval_items:
@@ -569,6 +616,21 @@ class DistillJob:
                 )
                 after = after_report.topic_score
                 st.general_score = after_report.general_score
+                # With enough verified questions, judge the round on those only.
+                # The teacher's own opinion should not decide a keep when the
+                # facts can.
+                primary_after = (
+                    after_report.verified_score
+                    if after_report.verified_n >= 10
+                    else after_report.topic_score
+                )
+                primary_before = (
+                    before.verified_score if before.verified_n >= 10 else before.topic_score
+                )
+                st.verified_score = after_report.verified_score
+                st.verified_n = after_report.verified_n
+                st.unverified_score = after_report.unverified_score
+                st.unverified_n = after_report.unverified_n
                 # Keep every graded answer, not just three samples, so the results
                 # screen can show what was checked and Marcus can spot-check it.
                 self.state.graded = after_report.detail
@@ -578,15 +640,19 @@ class DistillJob:
                         "graded and were left out of the score."
                     )
 
-                kept = should_keep(before.topic_score, after)
+                kept = should_keep(primary_before, primary_after)
                 general_drop = before.general_score - after_report.general_score
-                general_ok = general_drop <= 15.0
+                general_ok = general_drop <= evaluate.MAX_GENERAL_DROP
                 kept = kept and general_ok
                 entry = {
                     "round": st.round,
                     "score": round(after, 2),
                     "before": round(before.topic_score, 2),
-                    "best": round(max(st.best_score, after if kept else st.best_score), 2),
+                    "primary_after": round(primary_after, 2),
+                    "primary_before": round(primary_before, 2),
+                    "verified_score": round(after_report.verified_score, 2),
+                    "verified_n": after_report.verified_n,
+                    "best": round(max(st.best_score, primary_after if kept else st.best_score), 2),
                     "adapter": adapter,
                     "kept": kept,
                     "spent_usd": round(st.spent_usd, 3),
@@ -604,11 +670,12 @@ class DistillJob:
                     # Compare against the model this round actually started from.
                     # The old check compared with 0 on a fresh run, so a round that
                     # made the model worse was still "kept".
-                    st.best_score = after
+                    st.best_score = primary_after
                     st.best_adapter = adapter
+                    st.best_topic_score = after
                     st.kept_rounds += 1
                     st.message = (
-                        f"Round {st.round} kept: {before.topic_score:.1f} -> {after:.1f}"
+                        f"Round {st.round} kept: {primary_before:.1f} -> {primary_after:.1f}"
                     )
                 elif not general_ok:
                     st.message = (

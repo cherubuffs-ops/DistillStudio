@@ -395,6 +395,11 @@ class ScoreReport:
     # Items the teacher could not grade and that had no facts to check against.
     # They are left out of both averages and reported on the results screen.
     unscored: int = 0
+    # Verified = source-backed or computed questions. Unverified = teacher only.
+    verified_score: float = 0.0
+    verified_n: int = 0
+    unverified_score: float = 0.0
+    unverified_n: int = 0
 
 
 def _clamp_score(value: object) -> float:
@@ -562,6 +567,8 @@ def score_answers(items: list[TestItem], replies: list[str], teacher, budget=Non
     """
     topic_points: list[float] = []
     general_points: list[float] = []
+    verified_points: list[float] = []
+    unverified_points: list[float] = []
     detail: list[dict] = []
     unscored = 0
     for item, reply in zip(items, replies):
@@ -582,11 +589,20 @@ def score_answers(items: list[TestItem], replies: list[str], teacher, budget=Non
         else:
             bucket = general_points if item.group == "general" else topic_points
             bucket.append(points)
+            if item.group != "general":
+                if item.label in {"source-backed", "computed"}:
+                    verified_points.append(points)
+                else:
+                    unverified_points.append(points)
         detail.append(
             {
                 "id": item.id,
                 "group": item.group,
                 "kind": item.kind,
+                "label": item.label,
+                "source_url": item.source_url,
+                "source_title": item.source_title,
+                "snippet": item.snippet[:600],
                 "points": None if points is None else round(points, 2),
                 "unscored": points is None,
                 "q": item.question[:300],
@@ -609,6 +625,10 @@ def score_answers(items: list[TestItem], replies: list[str], teacher, budget=Non
         general_n=len(general_points),
         detail=detail,
         unscored=unscored,
+        verified_score=round(_avg(verified_points), 2),
+        verified_n=len(verified_points),
+        unverified_score=round(_avg(unverified_points), 2),
+        unverified_n=len(unverified_points),
     )
 
 
