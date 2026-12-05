@@ -188,17 +188,42 @@ def _device_used_gb() -> tuple[float, float]:
             return 0.0, 0.0
 
 
-def vram_split(student_active: bool = False, teacher_active: bool = False) -> VramSplit:
+def vram_split(student_active: bool | None = None, teacher_active: bool | None = None) -> VramSplit:
     """
     Build the current split from the last known per-side figures.
 
     The two sides take turns, so "not active" does not mean zero: the last
     measured figure is still the best answer for how much that side needs. The
-    flags tell the screen whether it is on the card right now.
+    flags tell the screen whether it is on the card right now, and when they are
+    not given they are inferred from what is actually holding memory.
     """
     used, total = _device_used_gb()
     student = LAST_STUDENT_GB
     teacher = LAST_TEACHER_GB
+
+    if student_active is None:
+        student_active = LAST_STUDENT_GB > 0
+    if teacher_active is None:
+        try:
+            from . import models_io
+
+            teacher_active = bool(models_io.loaded_local_models())
+        except Exception:
+            teacher_active = False
+
+    # If the teacher is on the card but this process has not measured it yet
+    # (a fresh server), ask LM Studio directly rather than reporting zero.
+    if teacher_active and teacher <= 0:
+        try:
+            from . import models_io
+
+            resident = models_io.teacher_resident_gb("")
+            if resident > 0:
+                teacher = resident
+                record_teacher_vram(resident)
+        except Exception:
+            pass
+
     if student + teacher > used:
         # Never report more than the card actually holds.
         scale = used / (student + teacher) if (student + teacher) else 1.0
@@ -212,8 +237,8 @@ def vram_split(student_active: bool = False, teacher_active: bool = False) -> Vr
         student_gb=student,
         teacher_gb=teacher,
         other_gb=other,
-        student_active=student_active,
-        teacher_active=teacher_active,
+        student_active=bool(student_active),
+        teacher_active=bool(teacher_active),
         source=source,
     )
 
