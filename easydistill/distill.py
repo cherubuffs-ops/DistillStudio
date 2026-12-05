@@ -96,6 +96,8 @@ class DistillState:
     started_at: float = 0.0
     start_score: float = 0.0
     start_general: float = 0.0
+    # "verified" or "overall": which kind of score the headline is quoting.
+    headline_basis: str = "overall"
     verified_score: float = 0.0
     verified_n: int = 0
     unverified_score: float = 0.0
@@ -287,6 +289,7 @@ class DistillJob:
                 # become the "after" number.
                 "before": round(st.start_score, 2) if st.start_score else None,
                 "after": round(st.best_score, 2) if st.best_score else None,
+                "headline_basis": st.headline_basis,
                 "kept": st.kept_rounds > 0,
                 "no_gain": bool(st.complete and st.kept_rounds == 0 and st.history),
                 "kept_rounds": st.kept_rounds,
@@ -484,8 +487,6 @@ class DistillJob:
                 st.running = False
                 self._save()
                 return
-            else:
-                items = evaluate.load_test_set()
             if cfg.eval_items and len(items) > cfg.eval_items:
                 # Keep the general-ability questions even when the topic quiz is trimmed.
                 general = [item for item in items if item.group == "general"]
@@ -597,10 +598,13 @@ class DistillJob:
                 st.last_score = before.topic_score
                 st.general_score = before.general_score
                 if st.start_score == 0.0:
-                    # Remember the first round's starting point. The headline uses
-                    # this, so later rounds never shift the "before" number.
-                    st.start_score = before.topic_score
+                    # The run's starting point, in the same currency the round
+                    # will be judged in: verified when there is enough of it.
+                    st.start_score = (
+                        before.verified_score if before.verified_n >= 10 else before.topic_score
+                    )
                     st.start_general = before.general_score
+                    st.headline_basis = "verified" if before.verified_n >= 10 else "overall"
                 self._save()
 
                 # ---- 3. train --------------------------------------

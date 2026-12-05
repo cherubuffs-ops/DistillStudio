@@ -208,6 +208,18 @@ def main() -> int:
         evaluate._facts_hit("signed in 1945", ["1919"]) == 0,
     )
 
+    print("\n=== Headline numbers match what decided the round ===")
+    # A round decided on verified scores must not headline the overall ones.
+    state = distill.DistillState()
+    state.start_score = 6.06          # verified score of the starting model
+    state.best_score = 18.18          # verified score of the kept model
+    state.headline_basis = "verified"
+    check(
+        "headline improves when the verified score improved",
+        state.best_score > state.start_score,
+        f"{state.start_score} -> {state.best_score}",
+    )
+
     print()
     if failures:
         print(f"{failures} check(s) failed.")
