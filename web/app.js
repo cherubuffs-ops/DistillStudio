@@ -133,7 +133,7 @@ function payload() {
     use_reference: $("use-reference").checked,
     rounds: Number($("rounds").value || 1),
     epochs: Number($("epochs").value || 1),
-    lr: Number($("lr").value || 0.0001),
+    lr: Number($("lr").value || 0.00002),
   };
 }
 

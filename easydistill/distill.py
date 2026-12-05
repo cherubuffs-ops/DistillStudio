@@ -52,7 +52,7 @@ class RoundConfig:
     # When set, trains this Hugging Face repo instead of a built-in picker choice.
     base_repo: str = ""
     base_params_b: float | None = None
-    learning_rate: float = 1e-4
+    learning_rate: float = 2e-5
     epochs: float = 1.0
     spend_cap_usd: float = 2.0
     eval_items: int = 40

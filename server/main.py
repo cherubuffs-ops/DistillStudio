@@ -54,7 +54,7 @@ class RunRequest(BaseModel):
     preferences: bool = False
     rounds: int = 1
     epochs: float = 1.0
-    lr: float = 1e-4
+    lr: float = 2e-5
     use_reference: bool = False
 
 

@@ -25,6 +25,11 @@ for him, do not hand him commands to run unless he asks for them).
 | Drag & drop PDF / TXT / EPUB into a Library panel | **WORKS** (optional reference; not required to distill) |
 | Download public-domain books by title (Project Gutenberg) | **WORKS** (via mirror, see §7) |
 | Model picker: Qwen2.5-1.5B (default), Qwen2.5-3B, Custom HF, Tiny ~50M | **WORKS** (3B QLoRA verified, see §12; Custom still untested) |
+| Student can be a model installed in LM Studio or Ollama | **WORKS** (GGUF mapped to trainable HF weights; oversized models refused) |
+| Any Hugging Face repo id as the student | **WORKS** (`spec_from_repo`, verified with TinyLlama) |
+| Run history, reopen any past run, survive a restart | **WORKS** (`data/runs/`, verified by reopening a finished run) |
+| Live stage timeline, stop button, before/after chart | **WORKS** (verified in a live browser session) |
+| One-click setup + desktop shortcut | **WORKS** (`setup.bat` on a fresh clone; `make_shortcut.bat`) |
 | Export a trained adapter to GGUF and open it in LM Studio | **WORKS** (3B → Q4_K_M, verified answering) |
 | QLoRA 4-bit for ≥3B | **CODED, UNTESTED** |
 | Train button, live loss graph, progress bar, sample box | **WORKS** |
@@ -108,7 +113,7 @@ EasyDistill/
     curriculum.py          topic -> subtopic outline -> question prompts
     data_gen.py            book Q&A cache, topic Q&A + reasoning, Dolly mix, teacher client
     distill.py             round loop (generate -> train -> score -> keep or discard)
-    evaluate.py            held-out-style test set (still weak; milestone 2 rewrites it)
+    evaluate.py            per-topic held-out quiz, exact + teacher-as-judge scoring
     model.py               loading, LoRA/QLoRA, VRAM safety, training, chat
     gpu.py                 NVML telemetry (GpuMonitor) + RateMeter
   data/                    gitignored
@@ -256,7 +261,17 @@ must be phased: generate with the teacher -> free VRAM -> train the student.
 
 Work is on branch `distill-v2`. `main` stays at the book-era app (`b21da03`).
 
-1. **Overnight runs now work end to end.** Next: run several real overnight sessions and tune the data mix, because the first measured run gained **+5.66** on the topic but broke one general instruction (the "reply with exactly this word" item, `fruit` instead of `pineapple`).
+1. **Learning rate is the thing to watch.** A 1.5B model improves at `2e-5` and
+   collapses at `5e-5` or `1e-4` on 40-120 question datasets. The default is `2e-5`.
+   If a bigger dataset starts under-performing, test the rate before blaming the data.
+2. **The general-ability slice still dips** (100 → 75) on the small model. The next
+   real improvement is raising the Dolly share or adding the general rows as a fixed
+   eval slice with more than four questions.
+3. **Unsloth is deliberately not installed**: a dry run would replace
+   `torch 2.9.1+cu128` with a plain wheel, which the RTX 50-series needs CUDA 12.8 for.
+4. **Gradio is still present** on port 7860 for comparison. Remove it only if Marcus
+   says so.
+5. Run several real overnight sessions and compare kept-round rates.
    The new local UI is up at `http://127.0.0.1:7861`. Gradio on port 7860 is still there.
    Export works: `data/exports/<adapter>/` holds the merged weights, the GGUF, and `Modelfile`.
    Do not delete Gradio, the library, or adapters until Marcus says so.
@@ -315,6 +330,10 @@ Marcus asks.
 | 2026-12-04 16:00 | **BUG (cost an hour).** The first overnight attempt froze at 30/120 questions with no file written for 35 minutes. Cause: the teacher had been loaded with `lms load --gpu max`, so it held **15.5 of 15.9 GB** and had no room for its own long generations. Fixed by loading at `--gpu 0.78 --context-length 8192` (**7.9 GB used, 8.1 GB free**), which measured **21.6 s** for a 962-token reply. Do not use `--gpu max` for the teacher. |
 | 2026-12-04 17:40 | **Bug sweep, five real defects found and fixed.** (1) **KEEP RULE WAS WRONG**: a round was compared with the all-time best, which is 0 on a fresh run, so a run that made the model *worse* was still reported "kept". Now `should_keep(before, after)` compares with the model the round started from, and the entry records the real `before`. Proven by the ancient-Rome run: **64.76 → 48.10**, reported **0 kept**, no adapter saved. (2) **UI runs could not start**: the held-out quiz was requested before the local teacher was loaded. The teacher is now woken first. (3) **Teacher loaded repeatedly**, leaving four `llama-server` processes and 14.7 GB pinned, so a quiz request hung. `load_local_teacher` now reuses an already-loaded model and unloads anything else first. (4) **Side-by-side answers competed with the teacher** for VRAM; the teacher is freed first. (5) **The browser never left the progress screen** and the preference checkbox did nothing; results now render (verified in the browser: before 64.8, after 48.1, "Not kept", 3 answer cards), the checkbox runs a real DPO stage (`easydistill/dpo.py`), and a failed run shows its reason instead of looking idle. Also: short topics and unusable quiz replies now fail with plain English instead of a traceback, and the launcher refuses to start a second copy on the same port. |
 | 2026-12-04 21:15 | **Model import from this PC.** New `easydistill/catalog.py` reads what LM Studio (`lms ls --json`) and Ollama (`ollama list`) already have, and maps each GGUF to the Hugging Face weights it can actually train. A GGUF is never trained directly. On this machine it found **5 trainable** (gemma-3-1b, tinyllama-1.1b, two Qwen2.5-3B files, Qwen2.5-1.5B) and **6 refused** with a plain reason, including every 8B+ model as "larger than a 16 GB card can fine-tune". Unmatched architectures are refused rather than guessed. Proven end to end: **TinyLlama-1.1B** (never in the original picker) trained on *the water cycle*, **33.81 → 70.0**, kept, **4.5 minutes**. The screen lists installed models under the built-in picks and shows the refused ones in a collapsed list. The **Settings dialog now works**: it saves the teacher address, model, key, and price rows (a blank key never overwrites a stored one). `catalog_test.py` covers the mapping. |
+| 2026-12-05 03:30 | **Marathon session. THE BIGGEST FINDING WAS THE LEARNING RATE.** Every earlier run that "made the model worse" was not a scoring bug: the default `1e-4` over-cooked a 1.5B model. Controlled test on the same topic and data: **`2e-5` → 84.49 to 89.62 (kept)**, **`5e-5` → 84.49 to 69.23 (discarded)**. The default is now `2e-5` in `RoundConfig`, the server, and the screen. With it, a two-round run on *the human digestive system* on **Qwen2.5-3B QLoRA** behaved perfectly: round 1 **88.72 → 92.18 kept**, round 2 **92.18 → 83.21 discarded**, best adapter kept, **13.8 min**. |
+| 2026-12-05 02:56 | **Score noise fixed.** The same model scored **61.79** and then **66.03** on the same quiz because every answer was sampled at temperature 0.7. Quiz answers now use greedy decoding. Proof: three identical answers from the base model. And the same 26-question quiz graded four times gave **56.28, 56.28, 56.28, 56.28** (spread **0.00**). Training and chat still sample, so written answers stay natural. |
+| 2026-12-05 02:40 | **Quiz size raised.** An 8-question quiz swung the score by 10 points for no reason. `ensure_topic_test` now builds **12 open + 8 short** questions in batches sized by the number of rounds (a 2-round run gave 25 topic questions). A 25-question quiz graded three times was identical (**77.20**) every time. |
+| 2026-12-05 02:24 | **New screen and run history.** Rebuilt the UI: step tabs, topic chips, a two-card model picker, an advanced drawer (rounds, epochs, learning rate, question count), a live stage timeline, live stats, a **Stop** button, a results screen with an SVG before/after chart, and a **History** tab. **Every run is written to disk as it happens** (`data/runs/<id>/run.json`), so a result survives a crash, a restart, or a closed browser, and a failed run reopens with its reason. Also fixed: the browser served **cached copies** of the app after an update, so static files now send `no-store`. Added `make_shortcut.bat`, and `setup.bat` offers a desktop shortcut. `run_all_tests.py` runs every offline suite. |
 
 ### Known rough edges reported by the user at 15:20
 - ~~"Didn't let me upload ALL my PDFs"~~ **DIAGNOSED**: audited every PDF
