@@ -58,19 +58,40 @@ This is the part that makes the app worth using:
 
 1. Before training, the teacher writes a hidden quiz on your topic: open questions
    plus short-answer questions.
-2. Any question that appears in the quiz is removed from the training data by
+2. For each open question it also writes 1–3 **short checkable facts** (a word or
+   number a correct answer must contain), for example `evaporation` or `1919`.
+3. Any question that appears in the quiz is removed from the training data by
    question text, so the model cannot memorise the answers.
-3. The student answers the quiz. Open answers are graded by the teacher on
-   correctness, reasoning, and clarity, each 0–10. Short answers are checked
-   exactly.
-4. A few general questions (arithmetic, a simple instruction) are scored separately
+4. The student answers the quiz. **Short answers are checked exactly, with no model
+   involved.** Open answers are marked two ways: how many of the required facts
+   appear, and the teacher's verdict (correct / partial / wrong).
+5. The two are combined so neither can cheat. A teacher that says "correct" about a
+   wrong answer cannot pass it, because the facts are missing. A teacher in a bad
+   mood cannot zero a correct answer, because every fact is there.
+6. A few general questions (arithmetic, a simple instruction) are scored separately
    so you can see if the model got worse at being an assistant.
-5. After training, the same quiz is asked again. A round is only kept if it beat
+7. After training, the same quiz is asked again. A round is only kept if it beat
    the model it started from. Otherwise the checkpoint is discarded and the next
    round starts from the last good one.
 
-The score is stable: a 25-question quiz graded three times on the same answers
-scored **77.20** every time, a spread of **0.00**.
+### Why you can trust it even with a small teacher
+
+The teacher writing the quiz is usually a smallish local model, so it will
+occasionally misjudge an answer or write a weak question. EasyDistill is built with
+that in mind rather than pretending otherwise:
+
+- **Most of the mark is objective.** Short answers are exact matches. Open answers
+  are scored mainly by whether the stated facts are present, which needs no judgement.
+- **The teacher is never the only opinion.** Its verdict is combined with the fact
+  check, and a generous or grumpy verdict is bounded by it.
+- **Answers are generated the same way every time**, so a score change means the
+  model changed, not the dice. A 25-question quiz graded repeatedly came out
+  identical to the second.
+- **Bad rounds are thrown away.** If a round does not beat the model it started
+  from, it is discarded, so a lucky score cannot be kept.
+
+The scores are therefore lower and more believable than a teacher-only judge gave.
+A run that used to report 65 was really around 50 once the fact check was added.
 
 ## A real run, with the uncomfortable part left in
 
@@ -122,10 +143,25 @@ The run screen shows the current stage, a stage-by-stage timeline, round, questi
 count, money spent, and the best score so far. A **Stop** button halts after the
 current step and keeps everything saved.
 
+It also shows **video memory split by who is using it**: the student, the local
+teacher, and everything else on the desktop, with the free remainder. Windows does
+not report per-program GPU memory, so EasyDistill measures each side while it is
+loaded and reports them honestly rather than showing one opaque total. The teacher
+and student take turns on the card, which is why the total moves as the run
+progresses.
+
 Every run is written to disk as it happens, so a morning result survives a crash, a
 restart, or closing the browser. The **History** tab lists past runs and reopens
 any of them, including ones that failed or were stopped, with a chart of before
 versus after by round.
+
+## Disk space
+
+Training saves a small adapter; exporting one needs a full merged copy of the base
+model next to the GGUF. Those merged copies are the biggest thing on disk and are
+not needed once the GGUF exists. **Settings → Disk space** shows where the space
+went and can remove the merged copies only, leaving every exported model and saved
+adapter alone.
 
 ## Your data stays yours
 
@@ -140,7 +176,8 @@ versus after by round.
 
 The Gradio interface is still there while the new screens reach parity. Run
 `.venv\Scripts\python.exe app.py` and open `http://127.0.0.1:7860` if you want it.
-`HANDOFF.md` is the build log and the record of what has actually been verified.
+`HANDOFF.md` is the engineering record: measurements on real hardware, bugs that
+cost time, and what not to change without testing.
 
 ## License
 

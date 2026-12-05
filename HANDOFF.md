@@ -1,10 +1,14 @@
-﻿# EasyDistill — HANDOFF
+﻿# EasyDistill — developer notes and build log
 
-> **Read this first.** This file is the single source of truth for the state of the
-> EasyDistill build. Update it at the end of every work session. If a future session is
-> unsure what is done, what is broken, or what to do next, the answer is in here.
+> **Looking to use the app?** Read [README.md](README.md) instead. It is short and
+> covers install, the before/after score, and what hardware you need.
 >
-> Last updated: 2026-12-05 03:45 (America/New_York)
+> This file is the engineering record: what has actually been measured on real
+> hardware, which bugs cost real time, and what not to change without testing. It is
+> written for whoever works on the code next, human or AI. If something here
+> contradicts the README, this file is the more detailed one.
+>
+> Last updated: 2026-12-05 08:45 (America/New_York)
 
 ---
 
