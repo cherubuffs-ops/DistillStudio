@@ -4,7 +4,7 @@
 
 # DistillStudio
 
-**DistillStudio**
+DistillStudio (formerly EasyDistill).
 
 **Overnight topic distillation for non-ML engineers, with a before/after score.**
 
@@ -36,7 +36,9 @@ don't, and it refuses to tell you a model improved unless a fixed quiz proves it
 3. **Run.** Double-click **`Start-DistillStudio.bat`** (or the desktop shortcut).
    Your browser opens the app at `http://127.0.0.1:7861`.
 
-Nothing is sent to any server. The address above only exists on your machine.
+The DistillStudio window itself only exists on your machine: the address above is
+never reachable from another computer. If you choose a cloud teacher, the prompts it
+writes go to that provider, which is what the next note covers.
 
 **Before your first run** you need a teacher. Install
 [LM Studio](https://lmstudio.ai), download a model around 7B to 14B (depending on how
@@ -78,8 +80,14 @@ model, lower the context or pick a smaller teacher rather than increasing it.
 | Teacher | LM Studio, Ollama, or any OpenAI-compatible API | LM Studio |
 
 RTX 50-series cards need a PyTorch build for CUDA 12.8 or newer; `setup.bat` installs
-that for you. A 1.5B to 4B student is the sweet spot unless you have a 3090 or better: this project measured
-Qwen2.5-3B at **14.2 GB** peak VRAM and Qwen2.5-1.5B well under half that.
+that for you. **12 GB is enough for a small student** in the ~1.5B class.
+A 3B student took about **14 GB** on the test machine: this project measured
+Qwen2.5-3B at **14.2 GB** peak VRAM and Qwen2.5-1.5B well under half that. So 12 GB
+is the floor for a 1.5B student, not a promise that every student size fits.
+
+**Requirements:** Windows 10 or 11, an NVIDIA GPU for training (12 GB or more
+recommended), and LM Studio (or another OpenAI-compatible teacher). **AMD and Intel
+GPUs are not supported for training yet.**
 
 ## Your student can be a model you already have
 
@@ -217,6 +225,11 @@ exactly this one word and nothing else: pineapple", where it answered `fruit`.
 That is a small slice of four questions, so read "100 → 75" as "it broke one
 instruction it used to follow", not as a measured 25% collapse.
 
+That run was scored on a four-question general slice, which is what the app used at
+the time. The app now uses **12** short general questions, so a single miss costs
+about **8 points** rather than 25. The numbers in this table are the real ones from
+that December 4 run and have not been rescaled.
+
 This is the honest trade a focused fine-tune makes, and it is why the general
 slice exists and why it is reported separately instead of folded into one
 flattering number. If a run improves the topic but hurts a general answer you
@@ -250,6 +263,10 @@ not report per-program GPU memory, so DistillStudio measures each side while it 
 loaded and reports them honestly rather than showing one opaque total. The teacher
 and student take turns on the card, which is why the total moves as the run
 progresses.
+
+<p align="center">
+  <img src="web/screenshot-vram.png" alt="DistillStudio video memory panel showing the student, this run's teacher, Windows and other apps, and free memory" width="760">
+</p>
 
 Every run is written to disk as it happens, so a morning result survives a crash, a
 restart, or closing the browser. The **History** tab lists past runs and reopens
