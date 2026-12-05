@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import ADAPTER_DIR, DATA_DIR
+from .config import ADAPTER_DIR, DATA_DIR, LEGACY_MANIFEST_NAME, MANIFEST_NAME
 
 EXPORT_DIR = DATA_DIR / "exports"
 EXPORT_DIR.mkdir(parents=True, exist_ok=True)
@@ -27,6 +27,10 @@ QUANTS = ["Q4_K_M", "Q5_K_M", "Q8_0", "F16"]
 
 # Search order for llama.cpp tools. Windows paths only, which is what this app targets.
 _TOOL_ROOTS = [
+    # New installs use the DistillStudio folder; the old EasyDistill folder is
+    # still searched so an existing install keeps working after the rename.
+    Path.home() / "DistillStudio-tools",
+    Path("C:/DistillStudio-tools"),
     Path.home() / "EasyDistill-tools",
     Path("C:/EasyDistill-tools"),
 ]
@@ -113,10 +117,13 @@ def merge_adapter(adapter_path: str, out_dir: Path, log=None) -> Path:
     if not (adapter / "adapter_config.json").exists():
         raise ValueError(f"No adapter_config.json in {adapter}")
 
-    manifest_path = adapter / "easydistill_manifest.json"
+    manifest_path = next(
+        (adapter / name for name in (MANIFEST_NAME, LEGACY_MANIFEST_NAME) if (adapter / name).exists()),
+        None,
+    )
     manifest: dict = {}
     base_repo = ""
-    if manifest_path.exists():
+    if manifest_path is not None:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         base_repo = manifest.get("base_repo", "")
     if manifest.get("is_tiny"):
@@ -128,7 +135,7 @@ def merge_adapter(adapter_path: str, out_dir: Path, log=None) -> Path:
     if not base_repo:
         raise ValueError(
             "This adapter has no record of its base model, so it cannot be merged. "
-            "Only adapters saved by EasyDistill can be exported."
+            "Only adapters saved by DistillStudio can be exported."
         )
 
     log(f"Loading base model {base_repo} on the CPU for merging...")
@@ -151,7 +158,7 @@ def convert_to_gguf(merged_dir: Path, out_file: Path, log=None, outtype: str = "
     converter = find_tool(CONVERTER)
     if not converter:
         raise RuntimeError(
-            "The GGUF converter was not found. EasyDistill looks in ~/EasyDistill-tools."
+            "The GGUF converter was not found. DistillStudio looks in ~/DistillStudio-tools."
         )
     log = log or (lambda _m: None)
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -181,7 +188,7 @@ def quantize_gguf(gguf_path: Path, quant: str, log=None) -> Path:
     quantize = find_tool("llama-quantize.exe") or find_tool("llama-quantize")
     if not quantize:
         raise RuntimeError(
-            "llama-quantize was not found. EasyDistill looks in ~/EasyDistill-tools."
+            "llama-quantize was not found. DistillStudio looks in ~/DistillStudio-tools."
         )
     if quant.upper() in {"F16", "F32", "BF16"}:
         return gguf_path
@@ -334,7 +341,7 @@ def import_to_lmstudio(gguf_path: Path, repo: str = "") -> tuple[bool, str]:
     lms = shutil.which("lms") or find_tool("lms.exe")
     if not lms:
         return False, "LM Studio's lms command was not found."
-    name = repo or f"easydistill/{gguf_path.stem}"
+    name = repo or f"distillstudio/{gguf_path.stem}"
     # --user-repo avoids the "already exists" clash and the Hugging Face guess.
     code, output = _run(
         [lms, "import", "--yes", "--copy", "--user-repo", name, str(gguf_path)],
@@ -374,7 +381,7 @@ def export_adapter(
         return ExportResult(
             False,
             "The GGUF tools are missing. Put convert_hf_to_gguf.py and llama-quantize.exe "
-            "in an EasyDistill-tools folder in your user folder.",
+            "in an DistillStudio-tools folder in your user folder.",
         )
 
     name = adapter.name
@@ -394,7 +401,7 @@ def export_adapter(
 
         notes = []
         if create_ollama:
-            ok, output = ollama_create(gguf, "easydistill-" + name.replace("_", "-"))
+            ok, output = ollama_create(gguf, "distillstudio-" + name.replace("_", "-"))
             notes.append("Ollama: " + ("created" if ok else output[:200]))
         if import_lmstudio:
             ok, output = import_to_lmstudio(gguf)

@@ -2,7 +2,7 @@
 Find the trainable Hugging Face model behind an installed GGUF.
 
 GGUF files cannot be trained directly: they are quantized inference files. To
-teach a model that is already on this PC, EasyDistill trains the matching
+teach a model that is already on this PC, DistillStudio trains the matching
 original weights from Hugging Face, then exports a new GGUF when it is done.
 
 The mapping is a table, not a guess. Every entry here is a model this project

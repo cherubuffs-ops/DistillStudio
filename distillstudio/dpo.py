@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from . import model, preferences
-from .config import ADAPTER_DIR
+from .config import ADAPTER_DIR, MANIFEST_NAME
 
 
 def train_pairs(topic: str, spec, cfg, log=None, max_steps: int = 8) -> str:
@@ -88,7 +88,7 @@ def train_pairs(topic: str, spec, cfg, log=None, max_steps: int = 8) -> str:
             "final_loss": loss,
             "created": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
-        (out / "easydistill_manifest.json").write_text(
+        (out / MANIFEST_NAME).write_text(
             json.dumps(manifest, indent=2), encoding="utf-8"
         )
         del trainer

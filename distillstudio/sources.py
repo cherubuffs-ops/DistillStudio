@@ -38,7 +38,7 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 LOOKUP_TIMEOUT = 10.0          # seconds per request
 MIN_SECONDS_BETWEEN = 2.0      # Wikipedia rate limits hard; one every two seconds is safe
-USER_AGENT = "EasyDistill/0.1 (local topic distillation; contact: local user)"
+USER_AGENT = "DistillStudio/0.1 (local topic distillation; contact: local user)"
 
 _lock = threading.Lock()
 _last_call = 0.0

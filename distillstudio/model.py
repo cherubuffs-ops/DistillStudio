@@ -27,9 +27,11 @@ from typing import Any, Callable
 from .config import (
     ADAPTER_DIR,
     BATCH_CANDIDATES,
+    LEGACY_MANIFEST_NAME,
     LORA_ALPHA,
     LORA_DROPOUT,
     LORA_R,
+    MANIFEST_NAME,
     MAX_SEQ_LEN,
     MODELS,
     RUN_DIR,
@@ -1059,7 +1061,7 @@ class TrainJob:
             "final_loss": state.loss,
             "created": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
-        (out / "easydistill_manifest.json").write_text(
+        (out / MANIFEST_NAME).write_text(
             json.dumps(manifest, indent=2), encoding="utf-8"
         )
         state.adapter_path = str(out)
@@ -1125,15 +1127,36 @@ def _generate_sample(model, tokenizer, spec: ModelSpec, max_new_tokens: int = 90
 
 
 # --- Saved adapters ---------------------------------------------------------
+def adapter_manifest(adapter_path: str | Path) -> Path | None:
+    """
+    The manifest inside an adapter folder, under either its new or old name.
+
+    Existing adapters still use the old filename, so both are checked rather
+    than renaming files on disk.
+    """
+    folder = Path(adapter_path)
+    for name in (MANIFEST_NAME, LEGACY_MANIFEST_NAME):
+        candidate = folder / name
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def list_adapters() -> list[dict]:
     items = []
-    for manifest in sorted(ADAPTER_DIR.glob("*/easydistill_manifest.json")):
-        try:
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-            data["path"] = str(manifest.parent)
-            items.append(data)
-        except Exception:
-            continue
+    seen: set[str] = set()
+    for name in (MANIFEST_NAME, LEGACY_MANIFEST_NAME):
+        for manifest in sorted(ADAPTER_DIR.glob(f"*/{name}")):
+            folder = str(manifest.parent)
+            if folder in seen:
+                continue
+            seen.add(folder)
+            try:
+                data = json.loads(manifest.read_text(encoding="utf-8"))
+                data["path"] = folder
+                items.append(data)
+            except Exception:
+                continue
     items.sort(key=lambda d: d.get("created", ""), reverse=True)
     return items
 
@@ -1178,8 +1201,8 @@ class ChatModel:
             if qlora is None:
                 qlora = spec.use_qlora
             if adapter_path:
-                manifest = Path(adapter_path) / "easydistill_manifest.json"
-                if manifest.exists():
+                manifest = adapter_manifest(adapter_path)
+                if manifest is not None:
                     try:
                         qlora = bool(json.loads(manifest.read_text(encoding="utf-8")).get("qlora", qlora))
                     except Exception:

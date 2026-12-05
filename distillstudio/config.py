@@ -1,5 +1,5 @@
 """
-EasyDistill configuration and paths.
+DistillStudio configuration and paths.
 
 Everything the app writes lives under the project folder, except the settings
 file (which holds your API key) and the Hugging Face cache (model downloads),
@@ -13,7 +13,12 @@ import json
 import os
 from pathlib import Path
 
-APP_NAME = "EasyDistill"
+APP_NAME = "DistillStudio"
+
+# Adapter manifest filename. New saves use the new name; existing adapters keep
+# the old one, so every lookup checks both. Do not rename files on disk.
+MANIFEST_NAME = "distillstudio_manifest.json"
+LEGACY_MANIFEST_NAME = "easydistill_manifest.json"
 
 # --- Project folders -------------------------------------------------------
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -31,9 +36,19 @@ EVAL_DIR = DATA_DIR / "eval"
 EVAL_DIR.mkdir(parents=True, exist_ok=True)
 
 # --- User-level folders (outside the project) ------------------------------
-LOCAL_APP_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / APP_NAME
-LOCAL_APP_DIR.mkdir(parents=True, exist_ok=True)
+# New installs use the DistillStudio folder. An existing DistillStudio folder is
+# still read, so nobody loses their saved settings on the rename.
+_APPDATA_ROOT = Path(os.environ.get("LOCALAPPDATA", Path.home()))
+LOCAL_APP_DIR = _APPDATA_ROOT / APP_NAME
+LEGACY_APP_DIR = _APPDATA_ROOT / "DistillStudio"
+
+# Read the old file when the new one does not exist yet.
 SETTINGS_PATH = LOCAL_APP_DIR / "settings.json"
+LEGACY_SETTINGS_PATH = LEGACY_APP_DIR / "settings.json"
+WRITE_SETTINGS_PATH = (
+    SETTINGS_PATH if SETTINGS_PATH.exists() or not LEGACY_SETTINGS_PATH.exists() else LEGACY_SETTINGS_PATH
+)
+LOCAL_APP_DIR.mkdir(parents=True, exist_ok=True)
 
 DEFAULT_SETTINGS: dict = {
     "coach_base_url": "http://localhost:1234/v1",
@@ -52,27 +67,43 @@ DEFAULT_SETTINGS: dict = {
 }
 
 
+def _read_settings_file() -> Path | None:
+    """The settings file to read: the new one, else an old DistillStudio one."""
+    for path in (SETTINGS_PATH, LEGACY_SETTINGS_PATH):
+        if path.exists():
+            return path
+    return None
+
+
 def load_settings() -> dict:
     """Read settings, filling in defaults for anything missing."""
     data = dict(DEFAULT_SETTINGS)
-    if SETTINGS_PATH.exists():
-        try:
-            data.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
-        except Exception:
-            # A corrupt settings file should not stop the app from starting.
-            pass
+    path = _read_settings_file()
+    if path is None:
+        return data
+    try:
+        data.update(json.loads(path.read_text(encoding="utf-8")))
+    except Exception:
+        # A corrupt settings file should not stop the app from starting.
+        pass
     return data
 
 
 def save_settings(updates: dict) -> dict:
-    """Merge updates into settings and persist. API key never lives in code."""
+    """
+    Merge updates into settings and persist. API key never lives in code.
+
+    Writes to whichever file is already in use, so an existing DistillStudio
+    install keeps its settings in place and nothing has to be migrated.
+    """
     data = load_settings()
     data.update({k: v for k, v in updates.items() if v is not None})
-    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    target = WRITE_SETTINGS_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(data, indent=2), encoding="utf-8")
     # Best effort: restrict the file to the current user on Windows.
     try:
-        os.chmod(SETTINGS_PATH, 0o600)
+        os.chmod(target, 0o600)
     except Exception:
         pass
     return data
